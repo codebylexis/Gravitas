@@ -1,75 +1,45 @@
 #version 430 core
 
-#define BLOCK_SIZE 256
+// Accumulates mass and center of mass for one level of the father tree
 
-layout( local_size_x = BLOCK_SIZE, local_size_y =1, local_size_z = 1  ) in;
+layout(local_size_x = 256) in;
 
-
+// Same layout as Node.h
 struct Node{
-	vec4 mass; // mass = mass.x; firstChild=mass.y; next=mass.z; maxBoundary.x=mass.w
-	vec4 centerOfMass; // (x1*m1 + x2*m2) / (m1 + m2); maxBoundary.y = centerOfMass.w
-	vec4 minBoundary;  // maxBoundary.z = minBoundary.w
+    float mass;         // <= 0 when empty
+    int firstChild;     // < 0 for a leaf
+    int next;           // node to visit after this subtree
+    float maxX;
+    vec3 centerOfMass;
+    float maxY;
+    vec3 minBoundary;
+    float maxZ;
 };
 
 layout(std430, binding=5) buffer nodesBuffer
 {
-	Node nodes[];
+    Node nodes[];
 };
 
-int getFirstChild(inout Node node){
-    return int(node.mass.y);
-}
-
-bool isOccupied(inout Node node) {
-    // return mass > 0.f;
-    return node.mass.x > 0.f;
-}
-
-vec4 getCenterOfMass(inout Node node){
-    return vec4(node.centerOfMass.xyz, 0.f);
-}
-
-void setCenterOfMass(const vec4 centerOfMass, const uint i){
-    nodes[i].centerOfMass.xyz = centerOfMass.xyz;
-}
-
-void setMass(const float mass, const uint i){
-    nodes[i].mass.x = mass;
-}
-
-bool isLeaf(inout Node node){
-    // firstChild < 0.f;
-    return node.mass.y < 0.f; 
-}
-
-uniform int left; 
-uniform int right;
+uniform int levelStart;
+uniform int levelSize;
 
 void main(){
-	uint globalId = gl_GlobalInvocationID.x;
+    const int index = int(gl_GlobalInvocationID.x);
+    if (index >= levelSize) return;
 
-	if(globalId >= right-left) return;
-
-	// Get the parent node
-	uint parentId = left + globalId;
-
-    Node parentNode = nodes[parentId];
-
-    if(isLeaf(parentNode)) return; // The parent node is a leaf
-
-	// Compute the center of mass and mass of the current parent node        
-    vec4 centerOfMass = vec4(0.f);
-    vec4 mass = vec4(0.f);
-
-    for (int j = 0; j < 8; ++j) {
-        const int childIndex = getFirstChild(parentNode) + j;
-        Node childNode = nodes[childIndex];
-        if (!isOccupied(childNode))  continue; // The leaf is empty
-        centerOfMass += getCenterOfMass(childNode) * childNode.mass.x;
-        mass.x += childNode.mass.x;
+    const int parent = levelStart + index;
+    vec3 weightedPosition = vec3(0.0);
+    float mass = 0.0;
+    for (int j = 0; j < 8; j++) {
+        const int child = nodes[parent].firstChild + j;
+        if (nodes[child].mass <= 0.0) continue;
+        weightedPosition += nodes[child].centerOfMass * nodes[child].mass;
+        mass += nodes[child].mass;
     }
 
-    setCenterOfMass(centerOfMass / mass.x, parentId);
-    setMass(mass.x, parentId);
-
+    nodes[parent].mass = mass;
+    if (mass > 0.0) {
+        nodes[parent].centerOfMass = weightedPosition / mass;
+    }
 }

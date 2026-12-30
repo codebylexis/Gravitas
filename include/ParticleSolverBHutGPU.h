@@ -1,28 +1,20 @@
 #ifndef N_BODY_PARTICLESOLVERBHUTGPU_H
 #define N_BODY_PARTICLESOLVERBHUTGPU_H
 
-#include <ParallelOctreeGPU.h>
-#include <ComputeShader.h>
-#include "Octree.h"
+#include "ComputeShader.h"
+#include "ParallelOctreeGPU.h"
 #include "ParticleSolver.h"
 
-class ParticleSolverBHutGPU: public ParticleSolver  {
+// Barnes-Hut, O(n log n), entirely on the GPU.
+class ParticleSolverBHutGPU : public ParticleSolver {
 public:
-    ParticleSolverBHutGPU(float timeStep, float squaredSoftening, int n, std::string &positionCalculatorPath, std::string &forceCalculatorPath);
+    ParticleSolverBHutGPU(float timeStep, float squaredSoftening, int n);
     void updateParticlePositions(ParticleSystem *particles) override;
-    bool usesGPU() override;
-    float getSquaredSoftening() override {
-        return this->squaredSoftening;
-    }
-    ~ParticleSolverBHutGPU();
-protected:
-    const float theta = 0.5 * 0.5;
-    std::unique_ptr<ParallelOctreeGPU> octree;
-    float squaredSoftening;
-    std::unique_ptr<Shader> positionCalculator, forceCalculator;
-    float G;
-    float timeStep;
-    void computeGravityForce(ParticleSystem *particles, const unsigned int particleId);
+    bool usesGPU() const override { return true; }
+
+private:
+    ParallelOctreeGPU octree;
+    ComputeShader positionCalculator, forceCalculator;
 };
 
 #endif //N_BODY_PARTICLESOLVERBHUTGPU_H

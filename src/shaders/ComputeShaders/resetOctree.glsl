@@ -1,18 +1,19 @@
 #version 430 core
 
-#define BLOCK_SIZE 64
+// Turns the root into an empty leaf spanning the bounding box of all particles
 
-layout( local_size_x = BLOCK_SIZE, local_size_y =1, local_size_z = 1  ) in;
+layout(local_size_x = 1) in;
 
+// Same layout as Node.h
 struct Node{
-    vec4 mass; // mass = mass.x; firstChild=mass.y; next=mass.z; maxBoundary.x=mass.w
-    vec4 centerOfMass; // (x1*m1 + x2*m2) / (m1 + m2); maxBoundary.y = centerOfMass.w
-    vec4 minBoundary;  // maxBoundary.z = minBoundary.w
-};
-
-// Input: Reads from the intermediate buffer
-layout(std430, binding = 6) buffer InputBoundsBuffer { // Bound to partialA or partialB
-    vec4 inputBounds[]; // Contains pairs of [min, max]
+    float mass;         // <= 0 when empty
+    int firstChild;     // < 0 for a leaf
+    int next;           // node to visit after this subtree
+    float maxX;
+    vec3 centerOfMass;
+    float maxY;
+    vec3 minBoundary;
+    float maxZ;
 };
 
 layout(std430, binding=5) buffer nodesBuffer
@@ -20,38 +21,11 @@ layout(std430, binding=5) buffer nodesBuffer
     Node nodes[];
 };
 
-void setMinBoundary(const vec4 b, const uint i){
-    nodes[i].minBoundary.xyz = b.xyz;
-}
-
-void setMaxBoundary(const vec4 b, const uint i){
-    nodes[i].mass.w = b.x;
-    nodes[i].centerOfMass.w = b.y;
-    nodes[i].minBoundary.w = b.z; 
-}
-
-void setFirstChild(const float firstChild, const uint i){
-    nodes[i].mass.y = firstChild;
-}
-
-void setMass(const float mass, const uint i){
-    nodes[i].mass.x = mass;
-}
-
-void setNext(const float next, const uint i){
-    nodes[i].mass.z = next; 
-}
+layout(std430, binding=6) buffer boundsBuffer
+{
+    vec4 bounds[]; // [min, max]
+};
 
 void main() {
-    uint index = gl_GlobalInvocationID.x;
-
-    if (index == 0){
-        setMinBoundary(inputBounds[0], 0);
-        setMaxBoundary(inputBounds[1], 0);
-        setFirstChild(-1.0f, 0);
-        setMass(-1.0f, 0);
-        setNext(-1.0f, 0);
-
-    }
-
+    nodes[0] = Node(-1.0, -1, -1, bounds[1].x, vec3(0.0), bounds[1].y, bounds[0].xyz, bounds[1].z);
 }

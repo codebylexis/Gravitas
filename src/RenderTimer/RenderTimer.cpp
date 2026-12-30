@@ -2,99 +2,37 @@
 #include <iostream>
 #include <sstream>
 
-RenderTimer::RenderTimer() = default;
+RenderTimer::RenderTimer() : lastFrameTime(glfwGetTime()), lastTitleTime(lastFrameTime) {}
 
-RenderTimer::RenderTimer(bool showFps, bool vSync) :
-    showFPS(showFps),
-    previousTime(glfwGetTime()),
-    frameCount(0),
-    totalElapsedTime(0), 
-    totalIterations(0),
-    lastFrameTime(glfwGetTime()){
-    if(!vSync){
-        // Disable Vsync
-        glfwSwapInterval(0);
-	}
-    else {
-        // Enable Vsync
-        glfwSwapInterval(1);
+void RenderTimer::update(const Window &window, bool paused) {
+    const double now = glfwGetTime();
+    deltaTime = now - lastFrameTime;
+    lastFrameTime = now;
+
+    if (!paused) {
+        totalElapsedTime += deltaTime;
+        totalIterations++;
     }
 
-}
-
-void RenderTimer::setDeltaTime(double time) {
-    this->deltaTime = time;
-}
-
-void RenderTimer::updateFPS(Window& window) {
-    const double currentTime = glfwGetTime();
-    this->frameCount++;
-
-    double elapsedTime = currentTime - this->previousTime;
-
-    // If elapsed time is greater than or equal to 1 second
-    if (elapsedTime >= 1.0) {
-
-        // Compute the fps and the average frame time
-        double fps = this->frameCount / elapsedTime;
-        double ms_per_frame = 1000.0 / fps;
-
-        if (this->showFPS) {
-            // Update the window title
-            std::ostringstream title;
-            title << "N-body simulation | " << ms_per_frame << " ms/frame (" << fps << " FPS)";
-            window.updateWindowTitle(title.str().c_str());
-        }
-
-        // Reset for the next update
-        this->previousTime = currentTime;
-        this->frameCount = 0;
+    framesSinceTitle++;
+    const double elapsed = now - lastTitleTime;
+    if (elapsed >= 1.0) {
+        std::ostringstream title;
+        title.precision(3);
+        title << "Gravitas | " << 1000.0 * elapsed / framesSinceTitle << " ms/frame ("
+              << framesSinceTitle / elapsed << " FPS)" << (paused ? " | Paused: press Space" : "");
+        glfwSetWindowTitle(window.getWindow(), title.str().c_str());
+        lastTitleTime = now;
+        framesSinceTitle = 0;
     }
 }
 
-void RenderTimer::updateDeltaTime(const bool paused){
-    const double currentTime = glfwGetTime();
-    this->setDeltaTime(currentTime - this->lastFrameTime);
-    this->lastFrameTime = currentTime;
-
-    if(!paused){
-        this->totalElapsedTime += this->deltaTime;
-        this->totalIterations += 1;
-    }
-
-}
-
-void RenderTimer::updateTime(Window &window, bool paused) {
-    this->updateFPS(window);
-    this->updateDeltaTime(paused);
-
-}
-
-/**
- *   
- *  Print the final average frame time
-*/  
-void RenderTimer::printFinalStats() {
-    std::cout << "===============================================\n";
-    std::cout << "Simulation performance stats\n"; 
-    std::cout << "===============================================\n";
-    
-
+void RenderTimer::printFinalStats() const {
+    std::cout << "\nSimulated steps: " << totalIterations << "\n";
     if (totalIterations > 0) {
-        double averageFrameTime = totalElapsedTime / totalIterations;
-        double averageFPS = 1.0 / averageFrameTime;
-
-        std::cout << "Total elapsed time: " << totalElapsedTime  << " seconds" << std::endl;
-        std::cout << "Average FPS: " <<  averageFPS << " fps" << std::endl;
-        std::cout << "Average Frame Time: " << averageFrameTime * 1000 << " ms" << std::endl;
-    }     
-    std::cout << "Total iterations: " << this->totalIterations << " iterations" << std::endl;
-    std::cout << "===============================================\n";
-
+        const double averageFrameTime = totalElapsedTime / totalIterations;
+        std::cout << "Elapsed time: " << totalElapsedTime << " s\n"
+                  << "Average frame time: " << averageFrameTime * 1000.0 << " ms ("
+                  << 1.0 / averageFrameTime << " FPS)\n";
+    }
 }
-
-int RenderTimer::getIteration() {
-    return this->totalIterations;
-}
-
-

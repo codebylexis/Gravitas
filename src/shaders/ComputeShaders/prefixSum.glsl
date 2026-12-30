@@ -1,8 +1,12 @@
 #version 430 core
 
+// Inclusive prefix sum (Blelloch scan). The first pass scans each block of tasks and stores
+// the block totals; the second pass scans those totals.
+
 #define WG_SIZE 1024 
 #define ELEMENTS_PER_THREAD 2
 #define BLOCK_ELEMENTS (WG_SIZE * ELEMENTS_PER_THREAD)
+#define LOG2_BLOCK_ELEMENTS 11
 
 
 layout( local_size_x = WG_SIZE, local_size_y =1, local_size_z = 1  ) in;
@@ -45,11 +49,10 @@ int getTotalParticles(uint index) {
 
 
 
-// Remeber each thread processes 2 elements
+// Remember each thread processes 2 elements
 // Each work group processes 2 * WG_SIZE elements
 void main(){
     uint localId   = gl_LocalInvocationID.x; // Thread ID within WG (0..WG_SIZE-1)
-    uint globalId  = gl_GlobalInvocationID.x; // Global thread ID (across all WGs)
     uint groupId   = gl_WorkGroupID.x;       // Workgroup ID
 
 
@@ -65,7 +68,7 @@ void main(){
     // Up-sweep phase (reduction)
     // Builds partial sums. The last element shared_data[BLOCK_ELEMENTS-1] will hold the block sum (total sum of the block).
     uint stride = 1; 
-    for (uint depth = 0; depth < log2(BLOCK_ELEMENTS); depth++){
+    for (uint depth = 0; depth < LOG2_BLOCK_ELEMENTS; depth++){
         stride = 1 << depth;    // This is equal to stride = 2^depth
         
         uint writeIndex = (localId + 1) * (stride*2) - 1; // Only odd indexes
@@ -82,7 +85,7 @@ void main(){
     // The last element of shared memory contains the sum of the block
     // Only the last thread stores the value in the blockSums buffer
     if (localId == WG_SIZE-1){
-        blockSums[groupId] = sharedTotalParticlesPerTask[BLOCK_ELEMENTS - 1];
+        if (!secondPass) blockSums[groupId] = sharedTotalParticlesPerTask[BLOCK_ELEMENTS - 1];
         sharedTotalParticlesPerTask[BLOCK_ELEMENTS - 1] = 0; // Reset for the down-sweep phase
     }
 
@@ -90,7 +93,7 @@ void main(){
 
 
     // Down-sweep phase (distribution) Bottom up
-    for (int depth = int(log2(BLOCK_ELEMENTS)) - 1; depth >= 0; depth--){
+    for (int depth = LOG2_BLOCK_ELEMENTS - 1; depth >= 0; depth--){
         stride = 1 << depth;    // This is equal to stride = 2^depth
 
         uint writeIndex = (localId + 1) * (stride*2) - 1; // Only odd indexes
@@ -112,14 +115,16 @@ void main(){
     groupMemoryBarrier();  // Ensure shared memory writes are complete
     
 
-    // Write the results back to global memory
-    if(secondPass){
-        blockSums[groupId * BLOCK_ELEMENTS + localId] = sharedTotalParticlesPerTask[localId];
-        blockSums[groupId * BLOCK_ELEMENTS + localId + WG_SIZE] = sharedTotalParticlesPerTask[localId + WG_SIZE];
+    // Write the results back to global memory. The block is usually only partly used, and
+    // writing past the end of the buffer is undefined behaviour.
+    const uint index1 = groupId * BLOCK_ELEMENTS + localId;
+    const uint index2 = index1 + WG_SIZE;
+    if (secondPass) {
+        if (index1 < N) blockSums[index1] = sharedTotalParticlesPerTask[localId];
+        if (index2 < N) blockSums[index2] = sharedTotalParticlesPerTask[localId + WG_SIZE];
     }
     else {
-        tasks[groupId * BLOCK_ELEMENTS + localId].totalParticles = sharedTotalParticlesPerTask[localId];
-        tasks[groupId * BLOCK_ELEMENTS + localId + WG_SIZE].totalParticles = sharedTotalParticlesPerTask[localId + WG_SIZE];
+        if (index1 < N) tasks[index1].totalParticles = sharedTotalParticlesPerTask[localId];
+        if (index2 < N) tasks[index2].totalParticles = sharedTotalParticlesPerTask[localId + WG_SIZE];
     }
-
 }

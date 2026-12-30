@@ -1,48 +1,34 @@
-#include <glad/glad.h>
-#include <glm/glm.hpp>
-#include "VertexFragmentShader.h"
-#include "Camera.h"
-#include "Bloom.h"
-
-
 #ifndef N_BODY_PARTICLEDRAWER_H
 #define N_BODY_PARTICLEDRAWER_H
 
-struct Texture {
-    glm::vec3 position;
-    glm::vec2 texCoords;
-};
+#include <glm/glm.hpp>
+#include "Bloom.h"
+#include "Camera.h"
+#include "ParticleSystem.h"
+#include "VertexFragmentShader.h"
 
-
+// Draws the particles as points colored by speed, with an optional bloom effect
 class ParticleDrawer {
 public:
-    ~ParticleDrawer();
-    ParticleDrawer(glm::vec3 worldDim, glm::vec2 windowDim);
-    void draw(size_t particlesCount, float dt);
-    Camera* getCamera();
-    void updateWindowDimension(glm::vec2 window);
-    Bloom* getBloom();
-    bool getPointSize();
-    void setPointSize(bool point);
-protected:
-    GLuint screenVAO, screenVBO;
-    Shader *renderShader, *finalRenderShader;
-    Bloom *bloom;
-    Camera *camera;
-    bool pointSize;
+    // framebufferSize is in pixels; see Window::getPixelScale() for pixelScale
+    ParticleDrawer(glm::vec3 worldDim, glm::ivec2 framebufferSize, float pixelScale);
 
-    Texture frameBufferTexture[4] = {
-            {glm::vec3(-1.0f,  1.0f, 0.0f), glm::vec2(0.0f, 1.0f)},
-            {glm::vec3(-1.0f, -1.0f, 0.0f), glm::vec2(0.0f, 0.0f)},
-            {glm::vec3(1.0f,  1.0f, 0.0f), glm::vec2(1.0f, 1.0f)},
-            {glm::vec3(1.0f, -1.0f, 0.0f), glm::vec2(1.0f, 0.0f)}
-    };
+    void draw(const ParticleSystem &particles, float dt);
+    void resize(glm::ivec2 framebufferSize, float pixelScale);
 
-    void drawBloomScene(size_t particlesCount);
-    void drawNormalScene(size_t particlesCount);
-    void blurBrightParticles();
-    void combineBlurAndNormalScene();
+    Camera &getCamera() { return camera; }
+    Bloom &getBloom() { return bloom; }
+    void togglePerspectiveSize() { perspectiveSize = !perspectiveSize; }
+
+private:
+    Camera camera;
+    Bloom bloom;
+    VertexFragmentShader particleShader;
+    float worldSize;
+    float pixelScale;
+    bool perspectiveSize = false;
+
+    void drawParticles(const ParticleSystem &particles);
 };
-
 
 #endif //N_BODY_PARTICLEDRAWER_H

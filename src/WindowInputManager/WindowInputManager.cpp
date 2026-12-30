@@ -1,148 +1,69 @@
-
-
 #include "WindowInputManager.h"
+#include <algorithm>
 #include <iostream>
 
-WindowInputManager::WindowInputManager(Window *win, RenderLoop *loop, std::shared_ptr<ParticleSimulation> particleSim): window(win), renderLoop(loop), particleSimulation(particleSim) {
-    this->setKeyCallback();
-    this->setFramebufferSizeCallback();
-    this->setMouseMovementCallback();
-    this->setMouseButtonCallback();
-    this->setScrollCallback();
+namespace {
+    // GLFW callbacks are plain functions; the instance travels in the window's user pointer
+    WindowInputManager *getManager(GLFWwindow *window) {
+        return static_cast<WindowInputManager *>(glfwGetWindowUserPointer(window));
+    }
 }
 
-RenderLoop* WindowInputManager::getRenderLoop() {
-    return this->renderLoop;
-}
+WindowInputManager::WindowInputManager(const Window &window, RenderLoop &loop, ParticleSimulation &simulation)
+    : window(window), renderLoop(loop), simulation(simulation)
+{
+    GLFWwindow *handle = window.getWindow();
+    glfwSetWindowUserPointer(handle, this);
 
-Window* WindowInputManager::getWindow(){
-    return this->window;
-}
+    glfwSetKeyCallback(handle, [](GLFWwindow *win, int key, int, int action, int) {
+        if (action == GLFW_PRESS) getManager(win)->onKeyPressed(key);
+    });
 
+    glfwSetFramebufferSizeCallback(handle, [](GLFWwindow *win, int width, int height) {
+        WindowInputManager *manager = getManager(win);
+        manager->simulation.getParticleDrawer().resize({width, height}, manager->window.getPixelScale());
+    });
 
+    glfwSetCursorPosCallback(handle, [](GLFWwindow *win, double x, double y) {
+        getManager(win)->simulation.getParticleDrawer().getCamera().rotateCallback(glm::vec2(x, y));
+    });
 
+    glfwSetScrollCallback(handle, [](GLFWwindow *win, double, double yOffset) {
+        getManager(win)->simulation.getParticleDrawer().getCamera().zoomCallback(static_cast<float>(yOffset));
+    });
 
-
-/**
- * Set callback functions for when relevant keys are pressed/released to react accordingly
- */
-void WindowInputManager::setKeyCallback() {
-    glfwSetWindowUserPointer(this->window->getWindow(), this);
-    glfwSetKeyCallback(this->window->getWindow(), [](GLFWwindow* win, int key, int scancode, int action, int mods) -> void
-                       {
-                           auto inputManager = static_cast<WindowInputManager*>(glfwGetWindowUserPointer(win)); // retrieve the pointer to the instance
-
-                           // Quit the render loop when escape is pressed
-                           if ( key == GLFW_KEY_ESCAPE && action == GLFW_PRESS){
-                               glfwSetWindowShouldClose(win, true);
-                           }
-
-                           
-
-                           // Pause/start the simulation when space is pressed
-                           if (key == GLFW_KEY_SPACE && action == GLFW_PRESS){
-                               inputManager->getRenderLoop()->setPauseSimulation(!inputManager->getRenderLoop()->getPauseSimulation());
-                           }
-
-                           // Activate/Deactivate bloom when b is pressed
-                           if( key == GLFW_KEY_B && action == GLFW_PRESS){
-                               auto bloom = inputManager->getParticleSimulation()->getParticleDrawer()->getBloom();
-                               bloom->setIsActive(!bloom->isActivated());
-                           }
-
-                           // Decrease bloom intensity when D is pressed
-                           if( key == GLFW_KEY_D   && action == GLFW_PRESS ){
-                               auto bloom = inputManager->getParticleSimulation()->getParticleDrawer()->getBloom();
-                               float decrease = 0.1;
-                               bloom->setIntensity(bloom->getIntensity() - decrease < 0 ? 0.f : bloom->getIntensity() - decrease);
-                               std::cout << "Intensity: " << bloom->getIntensity() << '\n';
-                           }
-
-                           // Increase bloom intensity when I is pressed
-                           if( key == GLFW_KEY_I   && action == GLFW_PRESS){
-                               auto bloom = inputManager->getParticleSimulation()->getParticleDrawer()->getBloom();
-                               float increase = 0.1;
-                               bloom->setIntensity(bloom->getIntensity() + increase);
-                               std::cout << "Intensity: " << bloom->getIntensity() << '\n';
-                           }
-
-                           // Disable/Enable point size with Q
-                           if( key == GLFW_KEY_Q   && action == GLFW_PRESS){
-                               auto particleDraw = inputManager->getParticleSimulation()->getParticleDrawer();
-                               bool pointSize = !particleDraw->getPointSize();
-                               particleDraw->setPointSize(pointSize);
-                           }
-
-
-                       }
-    );
-}
-
-
-/**
- * Resizeable window callback
- */
-void WindowInputManager::setFramebufferSizeCallback() {
-    // Whenever the window changes in size, GLFW calls this function and fills in the proper arguments for you to process.
-    glfwSetWindowUserPointer(this->window->getWindow(), this);
-    glfwSetFramebufferSizeCallback(this->window->getWindow(), [](GLFWwindow* win, int width, int height)->void
-    {
-        // retrieve the pointer to the instance
-        auto windowInputManager = static_cast<WindowInputManager*>(glfwGetWindowUserPointer(win));
-        // Update the window size
-        windowInputManager->getWindow()->updateWindowSize(width, height);
-
-        // Update the aspect ratio
-        windowInputManager->getParticleSimulation()->getParticleDrawer()->updateWindowDimension(glm::vec2(width, height));
+    glfwSetMouseButtonCallback(handle, [](GLFWwindow *win, int button, int action, int) {
+        if (button != GLFW_MOUSE_BUTTON_LEFT) return;
+        Camera &camera = getManager(win)->simulation.getParticleDrawer().getCamera();
+        double x, y;
+        glfwGetCursorPos(win, &x, &y);
+        camera.setPreviousMousePos(glm::vec2(x, y));
+        camera.setIsDragging(action == GLFW_PRESS);
     });
 }
 
+void WindowInputManager::onKeyPressed(int key) {
+    Bloom &bloom = simulation.getParticleDrawer().getBloom();
 
-/**
- * Cursor/mouse movement
- */
-void WindowInputManager::setMouseMovementCallback() {
-    glfwSetWindowUserPointer(this->window->getWindow(), this);
-    glfwSetCursorPosCallback(this->window->getWindow(), [](GLFWwindow* win, double xPos, double yPos)->void
-    {
-        auto windowInputManager = static_cast<WindowInputManager*>(glfwGetWindowUserPointer(win)); // retrieve the pointer to the instance
-
-        // Rotate the camera it the mouse is pressed
-        windowInputManager->getParticleSimulation()->getParticleDrawer()->getCamera()->rotateCallback(glm::vec2(xPos, yPos));
-    });
-}
-
-/**
- * Mouse scroll
- */
-void WindowInputManager::setScrollCallback(){
-    glfwSetWindowUserPointer(this->window->getWindow(), this);
-    glfwSetScrollCallback(this->window->getWindow(), [](GLFWwindow* win, double xOffset, double yOffset)->void
-    {
-        auto windowInputManager = static_cast<WindowInputManager*>(glfwGetWindowUserPointer(win)); // retrieve the pointer to the instance
-
-        // Zoom in / Zoom out
-        windowInputManager->getParticleSimulation()->getParticleDrawer()->getCamera()->zoomCallback(yOffset);
-    });
-}
-
-/**
- * Mouse buttons
- */
-void WindowInputManager::setMouseButtonCallback() {
-    glfwSetWindowUserPointer(this->window->getWindow(), this);
-    glfwSetMouseButtonCallback(this->window->getWindow(), [](GLFWwindow* win, int button, int action, int mods)->void
-    {
-        auto windowInputManager = static_cast<WindowInputManager*>(glfwGetWindowUserPointer(win)); // retrieve the pointer to the instance
-        if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_PRESS) {
-            // The user started to click!
-            windowInputManager->getParticleSimulation()->getParticleDrawer()->getCamera()->setIsDragging(true);
-            double prevMouseXPos, prevMouseYPos;
-            glfwGetCursorPos(win, &prevMouseXPos, &prevMouseYPos);
-            windowInputManager->getParticleSimulation()->getParticleDrawer()->getCamera()->setPreviousMousePos(glm::vec2(prevMouseXPos, prevMouseYPos));
-        } else if (button == GLFW_MOUSE_BUTTON_LEFT && action == GLFW_RELEASE) {
-            // The user is not clicking anymore
-            windowInputManager->getParticleSimulation()->getParticleDrawer()->getCamera()->setIsDragging(false);
-        }
-    });
+    switch (key) {
+        case GLFW_KEY_ESCAPE:
+            glfwSetWindowShouldClose(window.getWindow(), GLFW_TRUE);
+            break;
+        case GLFW_KEY_SPACE:
+            renderLoop.togglePause();
+            break;
+        case GLFW_KEY_B:
+            bloom.setActive(!bloom.isActive());
+            break;
+        case GLFW_KEY_D:
+        case GLFW_KEY_I:
+            bloom.setIntensity(std::max(0.f, bloom.getIntensity() + (key == GLFW_KEY_I ? 0.1f : -0.1f)));
+            std::cout << "Bloom intensity: " << bloom.getIntensity() << "\n";
+            break;
+        case GLFW_KEY_Q:
+            simulation.getParticleDrawer().togglePerspectiveSize();
+            break;
+        default:
+            break;
+    }
 }

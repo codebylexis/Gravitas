@@ -1,56 +1,22 @@
-// Sequential Barnes-Hut CPU solver.
-// Each frame: reset → insert all particles → propagate masses → prune empty
-// nodes → compute forces (one octree walk per particle) → integrate positions.
+// Sequential Barnes-Hut solver: build the octree, walk it once per particle, integrate.
 
 #include "ParticleSolverBHutCPUSeq.h"
 
-#include <iostream>
-#include <glm/gtx/norm.hpp>
-#include <Octree.h>
+ParticleSolverBHutCPUSeq::ParticleSolverBHutCPUSeq(float timeStep, float squaredSoftening, int n)
+    : ParticleSolver(timeStep, squaredSoftening), octree(n) {}
 
-ParticleSolverBHutCPUSeq::ParticleSolverBHutCPUSeq(float stepSize, float squaredSoft, int n): ParticleSolver() {
-    this->squaredSoftening = squaredSoft;
-    this->timeStep = stepSize;
-    this->G = 1.0f;
-    this->octree = new Octree(n);
-}
+void ParticleSolverBHutCPUSeq::updateParticlePositions(ParticleSystem *particles) {
+    const int n = static_cast<int>(particles->size());
 
+    octree.build(*particles);
 
-void ParticleSolverBHutCPUSeq::updateParticlePositions(ParticleSystem *particles){
-    this->octree->reset(particles);
-
-    for (size_t i = 0; i < particles->size(); i++) {
-        this->octree->insert(particles->getPositions()[i], particles->getMasses()[i], 0);
+    for (int i = 0; i < n; i++) {
+        const glm::vec3 position(particles->getPositions()[i]);
+        particles->getForces()[i] = glm::vec4(octree.computeGravityForce(position, squaredSoftening), 0.f);
     }
 
-    this->octree->propagate();
-
-    this->octree->prune();
-
-
-    for (size_t i = 0; i < particles->size(); i++) {
-        this->computeGravityForce(particles, i);
+    const float kickStep = nextKickStep();
+    for (int i = 0; i < n; i++) {
+        particles->updateParticlePosition(i, kickStep, timeStep);
     }
-
-
-    for (size_t i = 0; i < particles->size(); i++) {
-        particles->updateParticlePosition(i, this->timeStep);
-    }
-}
-
-
-void
-ParticleSolverBHutCPUSeq::computeGravityForce(ParticleSystem *particles, const unsigned int particleId) {
-    particles->getForces()[particleId] = this->octree->computeGravityForce(particles->getPositions()[particleId], this->squaredSoftening, this->G);
-}
-
-bool ParticleSolverBHutCPUSeq::usesGPU() {return false;}
-
-
-float ParticleSolverBHutCPUSeq::getSquaredSoftening() {
-    return this->squaredSoftening;
-}
-
-ParticleSolverBHutCPUSeq::~ParticleSolverBHutCPUSeq() {
-   delete this->octree;
 }

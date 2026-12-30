@@ -1,52 +1,31 @@
+// Brute-force solver on one CPU thread. Every other solver is checked against this one.
 
 #include "ParticleSolverCPUSequential.h"
+#include "Gravity.h"
 
-#include <chrono>
-#include <iostream>
-#include <glm/gtx/norm.hpp>
+ParticleSolverCPUSequential::ParticleSolverCPUSequential(float timeStep, float squaredSoftening)
+    : ParticleSolver(timeStep, squaredSoftening) {}
 
-ParticleSolverCPUSequential::ParticleSolverCPUSequential(float stepSize, float squaredSoft): ParticleSolver() {
-    this->squaredSoftening = squaredSoft;
-    this->timeStep = stepSize;
-    this->G = 1.0f;
-}
+void ParticleSolverCPUSequential::updateParticlePositions(ParticleSystem *particles) {
+    const int n = static_cast<int>(particles->size());
+    const auto &positions = particles->getPositions();
+    const auto &masses = particles->getMasses();
+    auto &forces = particles->getForces();
 
-
-void ParticleSolverCPUSequential::updateParticlePositions(ParticleSystem *particles){
-    for(size_t i = 0; i<particles->size(); i++){
-        this->computeGravityForce(particles, i);
-    }
-
-    for(size_t i = 0; i<particles->size(); i++){
-        particles->updateParticlePosition(i, this->timeStep);
-    }
-
-}
-
-void
-ParticleSolverCPUSequential::computeGravityForce(ParticleSystem *particles, const unsigned int particleId) {
-
-    glm::vec4 particlePosition = particles->getPositions()[particleId];
-
-    glm::vec4 totalForce (0.f);
-
-    for(size_t j = 0; j < particles->size(); j++){
-        if (particleId != j) {
-            const glm::vec4 vector_i_j = particles->getPositions()[j] - particlePosition;
-            const float distance_i_j = std::pow(glm::length2(vector_i_j) + this->squaredSoftening, 1.5f);
-            totalForce += ((G * particles->getMasses()[j].x) / distance_i_j) * vector_i_j;
+    for (int i = 0; i < n; i++) {
+        const glm::vec3 position(positions[i]);
+        glm::vec3 totalForce(0.f);
+        for (int j = 0; j < n; j++) {
+            if (i != j) {
+                totalForce += gravity(glm::vec3(positions[j]) - position, masses[j].x, squaredSoftening);
+            }
         }
-
+        forces[i] = glm::vec4(totalForce, 0.f);
     }
 
-
-    particles->getForces()[particleId] = totalForce;
-
-}
-
-bool ParticleSolverCPUSequential::usesGPU() {return false;}
-
-
-float ParticleSolverCPUSequential::getSquaredSoftening() {
-    return this->squaredSoftening;
+    // Forces depend on every position, so they must all be ready before anything moves
+    const float kickStep = nextKickStep();
+    for (int i = 0; i < n; i++) {
+        particles->updateParticlePosition(i, kickStep, timeStep);
+    }
 }

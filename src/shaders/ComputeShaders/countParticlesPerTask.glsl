@@ -1,24 +1,29 @@
 #version 430 core
 
-#define BLOCK_SIZE 256
+// Finds the task (father tree leaf) of each particle and counts the particles per task
 
-layout( local_size_x = BLOCK_SIZE, local_size_y =1, local_size_z = 1  ) in;
+layout(local_size_x = 256) in;
 
-
+// Same layout as Node.h
 struct Node{
-    vec4 mass; // mass = mass.x; firstChild=mass.y; next=mass.z; maxBoundary.x=mass.w
-    vec4 centerOfMass; // (x1*m1 + x2*m2) / (m1 + m2); maxBoundary.y = centerOfMass.w
-    vec4 minBoundary;  // maxBoundary.z = minBoundary.w
-};
-
-struct Task {
-    int root; 
-    int totalParticles;
+    float mass;         // <= 0 when empty
+    int firstChild;     // < 0 for a leaf
+    int next;           // node to visit after this subtree
+    float maxX;
+    vec3 centerOfMass;
+    float maxY;
+    vec3 minBoundary;
+    float maxZ;
 };
 
 layout(std430, binding=5) buffer nodesBuffer
 {
     Node nodes[];
+};
+
+struct Task {
+    int root;           // father tree leaf this task hangs from, -1 if it has no particles
+    int totalParticles; // particle count, turned into an inclusive prefix sum by prefixSum.glsl
 };
 
 layout(std430, binding=9) buffer tasksBuffer
@@ -33,71 +38,32 @@ layout(std430, binding=0) buffer positionsBuffer
 
 layout(std430, binding=10) buffer particleOffsetsBuffer
 {
-    ivec2 particleOffsets[];
+    ivec2 particleOffsets[]; // .x = position inside the task's slice, .y = node index
 };
-
-
-
-
-vec4 getMaxBoundary(inout Node node){
-    return vec4(node.mass.w, node.centerOfMass.w, node.minBoundary.w, 0);
-}
-
-vec4 getMinBoundary(inout Node node){
-    return vec4(node.minBoundary.x, node.minBoundary.y, node.minBoundary.z, 0);
-}
-
-
-vec4 getQuadrantCenter(inout Node node) {
-    const vec4 maxBoundary = getMaxBoundary(node);
-    const vec4 minBoundary = getMinBoundary(node);
-    const float width = maxBoundary.x - minBoundary.x;
-    const float height = maxBoundary.y - minBoundary.y;
-    const float depth = maxBoundary.z - minBoundary.z;
-    return vec4(minBoundary.x + (width / 2.f), minBoundary.y + (height / 2.f), minBoundary.z + (depth / 2.f), 0.f);
-}
-
-int getFirstChild(inout Node node){
-    return int(node.mass.y);
-}
-
-/**
-     * Get the next node based on the quadrant the particle is in
-     * @param pos
-     * @param i
-     * @return
-*/
-int getNextNode(vec4 pos, int i){
-  Node node = nodes[i];
-  const vec4 quadCenter = getQuadrantCenter(node);
-  const int quadrantIndex = int(pos.x < quadCenter.x) | (int(pos.y < quadCenter.y) << 1) | (int(pos.z < quadCenter.z) << 2);
-  return getFirstChild(node) + quadrantIndex;
-}
 
 uniform int totalParticles;
 uniform int maxDepth;
 uniform int totalTasks;
 
-void main() {
-    uint index = gl_GlobalInvocationID.x;
+// Child of node i whose octant contains pos. A set bit means the lower half (x, y, z).
+int getChildContaining(vec3 pos, int i){
+    const vec3 maxBoundary = vec3(nodes[i].maxX, nodes[i].maxY, nodes[i].maxZ);
+    const vec3 center = (nodes[i].minBoundary + maxBoundary) * 0.5;
+    const ivec3 lower = ivec3(lessThan(pos, center));
+    return nodes[i].firstChild + (lower.x | (lower.y << 1) | (lower.z << 2));
+}
 
-    if(index >= totalParticles){
-        return;
-    }
+void main() {
+    const uint index = gl_GlobalInvocationID.x;
+    if (index >= totalParticles) return;
 
     int i = 0;
-    int depth = 0;
-    const vec4 pos = positions[index];
-
-    while(depth < maxDepth){
-        // Go down until you are at max depth
-        // Traverse the tree
-        i = getNextNode(pos, i);
-        depth++;
+    for (int depth = 0; depth < maxDepth; depth++) {
+        i = getChildContaining(positions[index].xyz, i);
     }
 
-    particleOffsets[index].x = atomicAdd(tasks[i % totalTasks].totalParticles, 1);  // Store offset
-    particleOffsets[index].y = i;   // Store node index
-    tasks[i % totalTasks].root = i; // No race condition here, it's the same value for all threads
-
+    // The leaves are totalTasks consecutive nodes, so the modulo gives each a unique id
+    const int taskId = i % totalTasks;
+    particleOffsets[index] = ivec2(atomicAdd(tasks[taskId].totalParticles, 1), i);
+    tasks[taskId].root = i; // every thread that gets here writes the same value
 }

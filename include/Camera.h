@@ -2,7 +2,6 @@
 #define N_BODY_CAMERA_H
 
 #include <glm/glm.hpp>
-#include <glm/gtc/matrix_transform.hpp>
 
 class Camera {
 public:
@@ -12,13 +11,12 @@ public:
     // Update the aspect ratio (e.g. on window resize)
     void setAspectRatio(glm::vec2 window);
 
-    // Get combined Model-View-Projection matrix
-    glm::mat4 getModelViewProjection() const;
+    // Get the combined view-projection matrix
+    glm::mat4 getViewProjection() const;
 
     // Input callbacks
     void rotateCallback(glm::vec2 mousePos);
     void zoomCallback(float mouseWheelYOffset);
-    void panCallback(glm::vec2 mouseDelta);
 
     // Updates the camera state; call every frame with elapsed time (dt)
     void update(float dt);
@@ -26,11 +24,6 @@ public:
     void setIsDragging(bool dragging);
     void setPreviousMousePos(glm::vec2 prevPos);
     glm::vec3 getPosition() const;
-
-    // Get individual matrices
-    glm::mat4 getViewMatrix() const;
-    glm::mat4 getProjectionMatrix() const;
-    glm::mat4 getModelMatrix() const;
 
 private:
     // Internal helper to update the camera position from spherical coordinates.
@@ -50,7 +43,6 @@ private:
     float targetYaw;
     float targetPitch;
     float targetDistance;
-    glm::vec3 targetWorldCenter;
 
     // Camera parameters
     float sensitivity;
@@ -63,7 +55,6 @@ private:
     // Damping factors (the higher, the snappier the camera)
     float rotationDamping;
     float zoomDamping;
-    float panDamping;
 
     // Input state
     bool isDragging;

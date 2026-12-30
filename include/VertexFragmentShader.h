@@ -1,14 +1,11 @@
-#include "Shader.h"
-
-
 #ifndef N_BODY_VERTEXFRAGMENTSHADER_H
 #define N_BODY_VERTEXFRAGMENTSHADER_H
 
-class VertexFragmentShader: public Shader{
+#include "Shader.h"
+
+class VertexFragmentShader : public Shader {
 public:
-    VertexFragmentShader(std::string vertexPath, std::string fragmentPath);
-
+    VertexFragmentShader(const std::string &vertexFile, const std::string &fragmentFile);
 };
-
 
 #endif //N_BODY_VERTEXFRAGMENTSHADER_H

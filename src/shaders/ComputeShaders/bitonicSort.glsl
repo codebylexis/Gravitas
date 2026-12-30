@@ -12,7 +12,7 @@ struct KeyIndex{
 
 layout(std430, binding=16) buffer mortonBuffer
 {
-	KeyIndex mortonCodes[];    
+    KeyIndex mortonCodes[];    
 };
 
 

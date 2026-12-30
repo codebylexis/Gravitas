@@ -1,26 +1,18 @@
+#ifndef N_BODY_PARTICLESOLVERBHUTCPUSEQ_H
+#define N_BODY_PARTICLESOLVERBHUTCPUSEQ_H
 
-#include "ParticleSolver.h"
 #include "Octree.h"
+#include "ParticleSolver.h"
 
-#ifndef N_BODY_PARTICLESOLVERBarnesHut
-#define N_BODY_PARTICLESOLVERBarnesHut
-
-
-class ParticleSolverBHutCPUSeq: public ParticleSolver  {
+// Barnes-Hut, O(n log n), on a single CPU thread.
+class ParticleSolverBHutCPUSeq : public ParticleSolver {
 public:
     ParticleSolverBHutCPUSeq(float timeStep, float squaredSoftening, int n);
     void updateParticlePositions(ParticleSystem *particles) override;
-    bool usesGPU() override;
-    float getSquaredSoftening() override;
-    ~ParticleSolverBHutCPUSeq();
+    bool usesGPU() const override { return false; }
 
-protected:
-    Octree *octree;
-    float squaredSoftening;
-    float G;
-    float timeStep;
-    void computeGravityForce(ParticleSystem *particles, const unsigned int particleId);
+private:
+    Octree octree;
 };
 
-
-#endif //N_BODY_PARTICLESOLVERBarnesHut
+#endif //N_BODY_PARTICLESOLVERBHUTCPUSEQ_H

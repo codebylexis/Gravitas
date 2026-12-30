@@ -1,25 +1,18 @@
+#ifndef N_BODY_PARTICLESOLVERBHUTCPUPARALLEL_H
+#define N_BODY_PARTICLESOLVERBHUTCPUPARALLEL_H
 
-
-
-#ifndef N_BODY_PARTICLESOLVERBarnesHutParallel_H
-#define N_BODY_PARTICLESOLVERBarnesHutParallel_H
-#include "ParticleSolver.h"
 #include "ParallelOctreeCPU.h"
+#include "ParticleSolver.h"
 
-class ParticleSolverBHutCPUParallel: public ParticleSolver  {
+// Barnes-Hut, O(n log n), on all CPU cores with OpenMP.
+class ParticleSolverBHutCPUParallel : public ParticleSolver {
 public:
     ParticleSolverBHutCPUParallel(float timeStep, float squaredSoftening, int n);
     void updateParticlePositions(ParticleSystem *particles) override;
-    bool usesGPU() override;
-    float getSquaredSoftening() override;
-    ~ParticleSolverBHutCPUParallel();
-protected:
-    ParallelOctreeCPU *octree;
-    float squaredSoftening;
-    float G;
-    float timeStep;
-    void computeGravityForce(ParticleSystem *particles, const unsigned int particleId);
+    bool usesGPU() const override { return false; }
+
+private:
+    ParallelOctreeCPU octree;
 };
 
-
-#endif //N_BODY_PARTICLESOLVERBarnesHutHybrid_H
+#endif //N_BODY_PARTICLESOLVERBHUTCPUPARALLEL_H

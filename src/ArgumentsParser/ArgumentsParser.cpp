@@ -1,144 +1,88 @@
 #include "ArgumentsParser.h"
+#include <cstdlib>
 #include <iostream>
+#include <random>
 
-ArgumentsParser::ArgumentsParser(int argc, char *argv[]) {
-    // Default values
-    this->version = Version::PP_CPU_SEQUENTIAL;
-    this->numParticles = 100;
-    this->init = InitializationType::GALAXY;
-    this->timeStep = .001f;
-    this->squaredSoftening = .0935f;
+namespace {
+    const char *const USAGE = R"(Usage: N-body [options]
 
-    std::cout << "============================================ \n\n";
-    std::cout << "Usage: " << argv[0] << " [-v version] [-n numParticles] [-i init] [-t timeStep] [-s squaredSoftening] [-f filePath]\n";
-    std::cout << "Alternative usage: " << argv[0] << " [-version version] [-n numParticles] [-init init] [-time-step timeStep] [-softening squaredSoftening] [-file filePath] \n";
-    std::cout << "Default: " << argv[0] << " -v 1 -n 100 -i 2 -t 0.00004\n\n";
+  -v, -version N     Solver (default 1)
+                       1  Brute force, CPU sequential
+                       2  Brute force, CPU parallel
+                       3  Brute force, GPU
+                       4  Brute force, GPU with shared-memory tiles
+                       5  Barnes-Hut, CPU sequential
+                       6  Barnes-Hut, CPU parallel
+                       7  Barnes-Hut, GPU
+  -n N               Number of particles (default 100)
+  -i, -init N        Initial configuration (default 2)
+                       1  Cube            4  Sphere surface
+                       2  Galaxy disk     5  Ball
+                       3  Three bodies    6  Cube surface
+  -t, -time-step X   Time step (default 0.001)
+  -s, -softening X   Squared Plummer softening (default 0.0935)
+  -seed N            Random seed, to repeat a previous run (default: random)
+  -f, -file PATH     Load the particles from a file (overrides -n and -i)
+  -h, -help          Show this help
 
-    std::cout << "Available versions: \n";
-    std::cout << "-v 1 (Particle-Particle algorithm CPU sequential)\n";
-    std::cout << "-v 2 (Particle-Particle algorithm CPU parallel)\n";
-    std::cout << "-v 3 (Particle-Particle algorithm GPU parallel)\n";
-    std::cout << "-v 4 (Optimized version 3. GPU parallel Fast N-body Particle-Particle)\n";
-    std::cout << "-v 5 Barnes-Hut CPU Sequential\n";
-    std::cout << "-v 6 Barnes-Hut CPU Parallel\n";
-    std::cout << "-v 7 Barnes-Hut GPU Parallel (Full GPU implementation)\n\n";
+The GPU solvers need OpenGL 4.3, which macOS does not support.
+)";
 
-    std::cout << "Number of particles: \n";
-    std::cout << "-n (Any positive number)\n\n";
+    [[noreturn]] void fail(const std::string &message) {
+        std::cerr << "Error: " << message << "\n\n" << USAGE;
+        std::exit(EXIT_FAILURE);
+    }
 
-    std::cout << "Available initializations: \n";
-    std::cout << "-i 1 (Particles form a CUBE) \n";
-    std::cout << "-i 2 (Particles form a DISK) \n";
-    std::cout << "-i 3 (Particles form a equilateral TRIANGLE, have equal masses and 0 velocity)\n";
-    std::cout << "-i 4 (Particles form a SPHERE (Only the surface))\n";
-    std::cout << "-i 5 (Particles form a BALL)\n";
-    std::cout << "-i 6 (Particles form a CUBE (Only the surface))\n\n";
+    // Parses the whole string as a number in [min, max]
+    double parseNumber(const std::string &option, const std::string &text, double min, double max) {
+        try {
+            size_t used = 0;
+            const double value = std::stod(text, &used);
+            if (used == text.size() && value >= min && value <= max) return value;
+        } catch (const std::exception &) {
+            // Not a number; reported below
+        }
+        fail("invalid value for " + option + ": " + text);
+    }
 
-    std::cout << "File initialization: \n";
-    std::cout << "-f path/to/initialization/file \n\n";
+    long long parseInteger(const std::string &option, const std::string &text, double min, double max) {
+        const double value = parseNumber(option, text, min, max);
+        const long long integer = static_cast<long long>(value);
+        if (static_cast<double>(integer) != value) fail(option + " must be a whole number: " + text);
+        return integer;
+    }
+}
 
-
-    std::cout << "Time step: \n";
-    std::cout << "-t (Any positive decimal number)\n\n";
-
-    std::cout << "Squared softening: \n";
-    std::cout << "-s (Any positive decimal number)\n\n";
-
-    std::cout << "============================================ \n\n";
-
+ArgumentsParser::ArgumentsParser(int argc, char *argv[]) : seed(std::random_device{}()) {
     for (int i = 1; i < argc; i++) {
-        std::string arg = argv[i];
-        if ((arg == "-version" || arg == "-v") && i + 1 < argc) {
-            int value = std::stoi(argv[i + 1]);
-            if (value >= static_cast<int>(Version::PP_CPU_SEQUENTIAL) &&
-                value <= static_cast<int>(Version::BARNES_HUT_GPU_PARALLEL)) {
-                this->version = static_cast<Version>(value);
-            } else {
-                std::cerr << "Invalid version\n";
-                exit(EXIT_FAILURE);
-            }
-            i++;
-        } else if (arg == "-n" && i + 1 < argc) {
-            int value = std::stoi(argv[i + 1]);
-            if (value > 0) {
-                this->numParticles = value;
-            } else {
-                std::cerr << "Invalid number of particles\n";
-                exit(EXIT_FAILURE);
-            }
-            i++;
-        } else if ((arg == "-init" || arg == "-i") && i + 1 < argc) {
-            int value = std::stoi(argv[i + 1]);
-            if (value >= static_cast<int>(InitializationType::CUBE) &&
-                value <= static_cast<int>(InitializationType::CUBE_SURFACE)) {
-                this->init = static_cast<InitializationType>(value);
-            } else {
-                std::cerr << "Invalid initialization type\n";
-                exit(EXIT_FAILURE);
-            }
-            i++;
+        const std::string option = argv[i];
+        if (option == "-h" || option == "-help" || option == "--help") {
+            std::cout << USAGE;
+            std::exit(EXIT_SUCCESS);
         }
-       
-        else if ((arg == "-time-step" || arg == "-t") && i + 1 < argc) {
-            this->timeStep = std::stof(argv[i+1]);
-            i++;
-        }
-        else if ((arg == "-softening" || arg == "-s") && i + 1 < argc) {
-            this->squaredSoftening = std::stof(argv[i+1]);
-            i++;
-        }
-        else if ((arg == "-file" || arg == "-f") && i + 1 < argc) {
-            filePath = argv[i + 1];
-            i++;
-            this->init = static_cast<InitializationType>(7);
-            std::cout << "------------------------------------ \n\n";
-            std::cout << "Now using: \n\n";
-            std::cout << "File initialization\n";
-            std::cout << "------------------------------------ \n\n";
-            return;
-        }
-       
-        else {
-            std::cerr << "Usage: " << argv[0] << " [-v version] [-n numParticles] [-i init] [-t timeStep] [-s squaredSoftening] [-f filePath]\n";
-            std::cerr << "Alternative usage: " << argv[0] << " [-version version] [-n numParticles] [-init init] [-time-step timeStep] [-softening squaredSoftening] [-file filePath] \n";
-            exit(EXIT_FAILURE);
+
+        const auto next = [&]() -> std::string {
+            if (i + 1 >= argc) fail("missing value for " + option);
+            return argv[++i];
+        };
+
+        if (option == "-v" || option == "-version") {
+            version = static_cast<Version>(parseInteger(option, next(), PP_CPU_SEQUENTIAL, BARNES_HUT_GPU_PARALLEL));
+        } else if (option == "-n") {
+            numParticles = static_cast<size_t>(parseInteger(option, next(), 1, 100e6));
+        } else if (option == "-i" || option == "-init") {
+            init = static_cast<InitializationType>(parseInteger(option, next(), CUBE, CUBE_SURFACE));
+        } else if (option == "-t" || option == "-time-step") {
+            timeStep = static_cast<float>(parseNumber(option, next(), 1e-9, 1e3));
+        } else if (option == "-s" || option == "-softening") {
+            squaredSoftening = static_cast<float>(parseNumber(option, next(), 1e-9, 1e6));
+        } else if (option == "-seed") {
+            seed = static_cast<unsigned int>(parseInteger(option, next(), 0, 4294967295.0));
+        } else if (option == "-f" || option == "-file") {
+            filePath = next();
+        } else {
+            fail("unknown option " + option);
         }
     }
-
-    if(filePath.empty()){
-        std::cout << "------------------------------------ \n\n";
-        std::cout << "Now using: \n\n";
-        std::cout << "Version: " << version << "\n";
-        std::cout << "Num particles: " << numParticles << "\n";
-        std::cout << "Init: " << init << '\n';
-        std::cout << "Time step: " << timeStep << '\n';
-        std::cout << "Squared softening: " << squaredSoftening << "\n\n";
-        std::cout << "------------------------------------ \n\n";
-    }
-}
-
-Version ArgumentsParser::getVersion() {
-    return this->version;
-}
-
-InitializationType ArgumentsParser::getInitializationType() {
-    return this->init;
-}
-
-size_t ArgumentsParser::getNumParticles() {
-    return this->numParticles;
-}
-
-float ArgumentsParser::getTimeStep() {
-    return this->timeStep;
-}
-
-float ArgumentsParser::getSquaredSoftening() {
-    return this->squaredSoftening;
-}
-
-
-
-std::string ArgumentsParser::getFilePath() {
-    return this->filePath;
+    if (!filePath.empty()) init = SYSTEM_FILE;
 }

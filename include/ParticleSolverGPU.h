@@ -1,24 +1,21 @@
-
-#include "ParticleSolver.h"
-#include "ComputeShader.h"
-
 #ifndef N_BODY_PARTICLESOLVERGPU_H
 #define N_BODY_PARTICLESOLVERGPU_H
 
+#include <string>
+#include "ComputeShader.h"
+#include "ParticleSolver.h"
 
-class ParticleSolverGPU: public ParticleSolver {
+// Brute force, O(n^2), on the GPU. Runs either the plain or the tiled force shader;
+// blockSize must match the local_size_x declared in that shader.
+class ParticleSolverGPU : public ParticleSolver {
 public:
-    ParticleSolverGPU(float stepSize, float squaredSoft, std::string &positionCalculatorPath, std::string &forceCalculatorPath);
-    ParticleSolverGPU(double block_size, float stepSize, float squaredSoft, std::string &positionCalculatorPath, std::string &forceCalculatorPath);
-    ~ParticleSolverGPU();
-    bool usesGPU() override;
+    ParticleSolverGPU(float timeStep, float squaredSoftening, const std::string &forceShader, int blockSize);
     void updateParticlePositions(ParticleSystem *particles) override;
-    float getSquaredSoftening() override;
-protected:
-    float squaredSoftening;
-    Shader *positionCalculator, *forceCalculator;
-    double blockSize;
-};
+    bool usesGPU() const override { return true; }
 
+private:
+    ComputeShader positionCalculator, forceCalculator;
+    int blockSize;
+};
 
 #endif //N_BODY_PARTICLESOLVERGPU_H

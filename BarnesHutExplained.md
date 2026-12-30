@@ -4,46 +4,56 @@ This document explains how the fully GPU Barnes-Hut solver (v7) builds and trave
 
 ## Overview
 
-The CPU sequential version (v5) rebuilds the tree on the host every frame — straightforward but single-threaded. The GPU version parallelizes every phase: bounding box computation, tree construction, mass propagation, pruning, and force evaluation. The tree layout uses a flat node array with `firstChild` and `next` pointers packed into the node struct (see `Node.h`), which maps cleanly to GPU buffer objects.
+The CPU sequential version (v5) rebuilds the tree on the host every frame — straightforward but single-threaded. The GPU version parallelizes every phase: bounding box computation, tree construction, mass propagation, pruning, and force evaluation. The tree layout uses a flat node array with `firstChild` and `next` indices. The node struct has the same memory layout in C++ and GLSL (see `Node.h`).
 
 ## Phase 1 — Bounding box
 
-A parallel reduction over all particle positions computes the axis-aligned bounding box that becomes the root node's spatial extent. This runs in O(log n) with n/2 threads halving the problem each step.
+A parallel reduction over all particle positions computes the axis-aligned bounding box that becomes the root node's spatial extent. Each work group reduces 1024 particles to one min/max pair in shared memory, halving the number of candidates at every step. A second shader repeats this on the resulting pairs until only one is left.
 
-## Phase 2 — Tree expansion
+## Phase 2 — Morton sort
 
-Rather than inserting particles one by one (which would require atomic locks), the GPU pre-builds the upper levels of the tree structure top-down before any particles are assigned. Starting from the root, each level spawns 8 child nodes per existing node in parallel. This continues down to a fixed depth, producing a skeleton of empty nodes that defines the coarse spatial partitioning. No particle data is touched in this phase.
+Each particle's position is quantized to a 1024³ grid and its coordinates are interleaved into a 30-bit Morton code. A bitonic sort orders the codes, and the positions, velocities and masses are rearranged to match. Particles that are close in space end up close in memory, so the threads of a work group follow similar paths through the tree in Phase 8.
 
-## Phase 3 — Particle assignment
+## Phase 3 — Tree expansion
 
-Each particle is mapped to the leaf-level subtree root it falls into. This is done in three parallel passes:
+Rather than inserting particles one by one from the root (which would require locks), the GPU first builds the upper levels of the tree without looking at any particle. Starting from the root, every node of a level is split into 8 children in parallel. This "father tree" is deepened until there are fewer than 2 particles per leaf on average, up to 7 levels. Each of its leaves becomes an independent task.
 
-1. **Count** — count how many particles land in each subtree.
-2. **Prefix sum** — scan the counts to get the write offset for each subtree's particle list.
-3. **Scatter** — write each particle index into its subtree's slot in a shared index array.
+## Phase 4 — Particle assignment
 
-The result is a compactly grouped index array: all particles for subtree 0 first, then subtree 1, and so on.
+Each particle is mapped to the task whose cell contains it, in three parallel passes:
 
-## Phase 4 — Parallel insertion
+1. **Count** — an atomic counter per task gives the number of particles, and each particle its position within the task.
+2. **Prefix sum** — scanning the counts gives the offset of each task's list.
+3. **Scatter** — each particle index is written to its task's slice of a shared array.
 
-Each subtree from Phase 2 becomes an independent insertion task. Because the tasks operate on non-overlapping regions of the node array, they run concurrently without any synchronization between them. Within a task, particles are inserted one by one into that subtree's nodes, subdividing further as needed (identical to the sequential algorithm). Leaf nodes store the particle's mass and position as the node's center of mass.
+The result is a compact array: all particles of task 0 first, then task 1, and so on.
 
-## Phase 5 — Mass propagation
+## Phase 5 — Parallel insertion
 
-Once all particles are inserted, internal node masses and centers of mass are computed bottom-up. A kernel sweeps level by level from the deepest nodes toward the root. At each level, every internal node sums its children's masses and computes a weighted average position. The parent array built during insertion tracks which nodes need updating so no tree traversal is required.
+One thread per task builds the subtree below its leaf. Every task owns a slice of the node array with 20 nodes per particle, so the threads never touch the same nodes and need no synchronization. Within a task, particles are inserted one by one, splitting occupied leaves as in the sequential algorithm.
 
-## Phase 6 — Pruning
+Two particles are merged into a single body when they are closer than 10⁻³, when 16 splits were not enough to separate them, or when the slice has no nodes left. The last rule makes it impossible for a task to write into its neighbour's nodes, at the cost of a small loss of accuracy in extreme clusters.
 
-Subtrees that received no particles during insertion are logically removed by setting their `firstChild` to -1 and updating `next` pointers to skip them. This is done top-down, level by level, in parallel. Pruning is what makes the force traversal efficient: the stackless walk skips entire empty branches in a single jump.
+## Phase 6 — Mass propagation
 
-## Phase 7 — Force evaluation
+Each task computes the masses and centers of mass of its own subtree right after building it, from the bottom up. The father tree is then processed one level per dispatch, from the deepest level to the root.
 
-One GPU thread per particle walks the pruned tree starting from the root. At each node the thread applies the Barnes-Hut opening criterion:
+## Phase 7 — Pruning
+
+Empty nodes are unlinked: every parent points at its first occupied child, and occupied siblings are chained through `next`. This is done top-down, one level per dispatch, because the last child inherits the already corrected `next` of its parent. The subtrees are pruned last, in parallel. After this the force walk never visits an empty node.
+
+## Phase 8 — Force evaluation
+
+One thread per particle walks the tree from the root, applying the Barnes-Hut opening criterion at each node:
 
 ```
-s² < θ² · d²
+s² < θ² · d²        (θ = 0.5)
 ```
 
-where `s` is the longest side of the node's bounding box and `d` is the distance to the particle. If the criterion is satisfied (or the node is a leaf), the node's aggregate mass is used to compute the force contribution and the thread jumps to `node.next` — a precomputed pointer that skips the entire subtree. Otherwise the thread descends into `node.firstChild`. No stack or recursion is needed.
+where `s` is the longest side of the node's bounding box and `d` is the distance to its center of mass. If it holds, or the node is a leaf, the node acts as a single body and the thread jumps to `next`, skipping the whole subtree. Otherwise it descends to `firstChild`. No stack or recursion is needed.
 
-As an additional optimization, the first 1024 nodes of the array (the upper tree levels visited by every thread) are loaded into shared memory once per work-group, so those reads hit the fast on-chip cache rather than global memory.
+The top four levels (585 nodes, visited by every thread) are copied to shared memory once per work group, so those reads never reach global memory. They take 28 KB, which fits the 32 KB that every OpenGL 4.3 driver guarantees.
+
+## The CPU parallel version
+
+`ParallelOctreeCPU` (v6) uses the same two tiers, with at most 512 tasks and no sort. Instead of fixed slices, threads take nodes from one array through an atomic counter. If the array runs out, it is doubled and the tree is rebuilt.

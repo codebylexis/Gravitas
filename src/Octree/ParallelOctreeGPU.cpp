@@ -1,355 +1,204 @@
 // GPU octree build for the Barnes-Hut solver.
 //
-// Mirrors the two-tier design of ParallelOctreeCPU — a shallow father tree whose
-// deepest level defines the tasks, plus one independent subtree per task — but every
-// phase is a compute shader dispatch. All state lives in SSBOs and never leaves the
-// GPU; the CPU only decides dispatch sizes and sets uniforms.
-//
-// A frame runs: bounding box (parallel reduction) → expand father tree level by level
+// A frame runs: bounding box (parallel reduction) → expand the father tree level by level
 // → count particles per task → prefix sum to get each task's slice → scatter particle
 // indices → insert into subtrees → propagate masses upward → prune empty nodes.
 // Every dispatch is followed by a memory barrier, since each phase reads what the
 // previous one wrote.
 
 #include "ParallelOctreeGPU.h"
-#include <omp.h>
-#include <iostream>
-#include <glm/gtx/norm.hpp>
-#include "Helpers.h"
-#include <algorithm>    // std::sort
-using helpers::log;
-using helpers::ipow;
+#include <utility>
+#include <glm/glm.hpp>
+#include "Node.h"
 
-ParallelOctreeGPU::ParallelOctreeGPU(const int n){
-    this->totalParticles = n;
+namespace {
+    constexpr int kReductionBlock = 1024;     // BLOCK_SIZE in boundingBoxPass1/2.glsl
+    constexpr int kPrefixSumBlock = 2048;     // BLOCK_ELEMENTS in prefixSum.glsl
+    constexpr int kNodesPerParticle = 20;     // NODES_PER_PARTICLE in insertParticles.glsl and pruneSubtrees.glsl
 
-	initComputeShaders();
+    // The prefix sum runs two passes, so it handles up to 2048^2 tasks. 8^7 is the
+    // deepest level that fits.
+    constexpr int kMaxDepth = 7;
 
-    this->maxDepth = -1;
-    this->fatherMaxNodes = 0;
+    int blocks(int count, int blockSize) {
+        return (count + blockSize - 1) / blockSize;
+    }
+}
 
-    // Deepen the father tree until a level has fewer than ~2 particles per cell,
-    // which is the point where extra depth stops buying parallelism. Capped at 8
-    // levels to bound the node arena.
-    int i = 0;
-    while (maxDepth < 8) {
-        const int tmp = fatherMaxNodes + ipow(8, i);
-        fatherMaxNodes = tmp;
+ParallelOctreeGPU::ParallelOctreeGPU(int n)
+    : totalParticles(n),
+      boundingBoxPass1("ComputeShaders/boundingBoxPass1.glsl"),
+      boundingBoxPass2("ComputeShaders/boundingBoxPass2.glsl"),
+      resetOctree("ComputeShaders/resetOctree.glsl"),
+      resetTasks("ComputeShaders/resetTasks.glsl"),
+      expandOctree("ComputeShaders/expandOctree.glsl"),
+      countParticlesPerTask("ComputeShaders/countParticlesPerTask.glsl"),
+      prefixSum("ComputeShaders/prefixSum.glsl"),
+      addBlockSums("ComputeShaders/addBlockSums.glsl"),
+      distributeParticles("ComputeShaders/distributeParticles.glsl"),
+      insertParticles("ComputeShaders/insertParticles.glsl"),
+      propagateFather("ComputeShaders/propagateFatherOctree.glsl"),
+      pruneFather("ComputeShaders/pruneFather.glsl"),
+      pruneSubtrees("ComputeShaders/pruneSubtrees.glsl")
+{
+    // Deepen the father tree until there are fewer than ~2 particles per task, which is
+    // the point where extra depth stops buying parallelism
+    while (maxDepth < kMaxDepth && n >= 2 * totalTasks) {
+        totalTasks *= 8;
+        fatherTreeNodes += totalTasks;
         maxDepth++;
-        if (static_cast<float>(n) / static_cast<float>(ipow(8, i)) < 2.f) break;
-        i++;
-    }   
-
-    this->totalTasks = ipow(8, maxDepth);
-
-	log("Total tasks: " + std::to_string(totalTasks), "Father max nodes:", fatherMaxNodes, "Max depth:", maxDepth,
-        "MAX NODES:", getMaxNodes());
- 
-
-
-
-    initSSBOs(n);
-
-}
-
-/**
- * Compiles every compute shader used by the build, one per phase of the pipeline.
- * Paths are relative to the build directory (out-of-source cmake build assumed).
- */
-void ParallelOctreeGPU::initComputeShaders() {
-    this->expander = std::make_unique<ComputeShader>(std::string("../src/shaders/ComputeShaders/expandOctree.glsl"));
-    this->inserter = std::make_unique<ComputeShader>(std::string("../src/shaders/ComputeShaders/insertParticles.glsl"));
-    this->distributor = std::make_unique<ComputeShader>(std::string("../src/shaders/ComputeShaders/distributeParticles.glsl"));
-    this->resetOctree = std::make_unique<ComputeShader>(std::string("../src/shaders/ComputeShaders/resetOctree.glsl"));
-    this->resetTasks = std::make_unique<ComputeShader>(std::string("../src/shaders/ComputeShaders/resetTasks.glsl"));
-    this->boundingBoxPass1 = std::make_unique<ComputeShader>(std::string("../src/shaders/ComputeShaders/boundingBoxPass1.glsl"));
-    this->boundingBoxPass2 = std::make_unique<ComputeShader>(std::string("../src/shaders/ComputeShaders/boundingBoxPass2.glsl"));
-    this->countParticlesPerTask = std::make_unique<ComputeShader>(std::string("../src/shaders/ComputeShaders/countParticlesPerTask.glsl"));
-    this->prefixSum = std::make_unique<ComputeShader>(std::string("../src/shaders/ComputeShaders/prefixSum.glsl"));
-    this->addBlockSums = std::make_unique<ComputeShader>(std::string("../src/shaders/ComputeShaders/addBlockSums.glsl"));
-    this->propagateFather = std::make_unique<ComputeShader>(std::string("../src/shaders/ComputeShaders/propagateFatherOctree.glsl"));
-    this->pruneFather = std::make_unique<ComputeShader>(std::string("../src/shaders/ComputeShaders/pruneFather.glsl"));
-    this->pruneSubtrees = std::make_unique<ComputeShader>(std::string("../src/shaders/ComputeShaders/pruneSubtrees.glsl"));
-    
-}
-
-/**
- * Allocates the shader storage buffers backing the tree. The binding point passed to
- * each createBufferData call must match the layout(binding = N) declared in the shaders.
- * @param n number of particles
- */
-void ParallelOctreeGPU::initSSBOs(const int n) {
-    // The bounding-box reduction writes one min/max pair per work group, so the
-    // intermediate buffers only need ceil(n / blockSize) entries. Two of them are
-    // used ping-pong style as the reduction repeatedly halves the item count.
-    const int blockSizeForReduction = 1024;
-	intermediateBoundsBufferA.createBufferData(sizeof(glm::vec4) * ((static_cast<unsigned long long>(n) + blockSizeForReduction-1) / blockSizeForReduction) * 2, nullptr, 6, GL_DYNAMIC_DRAW);
-    intermediateBoundsBufferB.createBufferData(sizeof(glm::vec4) * ((static_cast<unsigned long long>(n) + blockSizeForReduction-1) / blockSizeForReduction) * 2, nullptr, 7, GL_DYNAMIC_DRAW);
-	parentsBuffer.createBufferData(sizeof(int) * n*8, nullptr, 8, GL_DYNAMIC_DRAW);
-    nodesBuffer.createBufferData(sizeof(Node) * (getMaxNodes()), nullptr, 5, GL_DYNAMIC_DRAW);
-    tasksBuffer.createBufferData(sizeof(Task) * totalTasks, nullptr, 9, GL_DYNAMIC_DRAW);
-	particlesOffsetsBuffer.createBufferData(sizeof(glm::ivec2) * n, nullptr, 10, GL_DYNAMIC_DRAW);
-	blockSumsBuffer.createBufferData(sizeof(int) * ((totalTasks + (2*1024)-1) / (2*1024)) , nullptr, 11, GL_DYNAMIC_DRAW);
-	taskParticlesIndexesBuffer.createBufferData(sizeof(int) * n, nullptr, 12, GL_DYNAMIC_DRAW);
-	subTreeParentsBuffer.createBufferData(sizeof(int) * getMaxNodes(), nullptr, 13, GL_DYNAMIC_DRAW);
-	subTreeNodeCountsBuffer.createBufferData(sizeof(int) * this->totalTasks, nullptr, 14, GL_DYNAMIC_DRAW);
-	subTreeParentCountsBuffer.createBufferData(sizeof(int) * this->totalTasks, nullptr, 15, GL_DYNAMIC_DRAW);
-}
-
-/**
- * Computes the bounding box of the particles
- * Parallel reduction to find the min and max coordinates of the particles
- * O(n)
- * @param p Particles
- */
-void ParallelOctreeGPU::computeBoundingBox(ParticleSystem *p) {
-    this->boundingBoxPass1->use();
-    this->boundingBoxPass1->setInt("numParticles", p->size());
-
-    intermediateBoundsBufferA.bindBufferBase(6);
-
-    const int BLOCK_SIZE = 1024;
-    GLuint totalWorkGroups = (p->size() + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    glDispatchCompute(totalWorkGroups, 1, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-    // Repeatedly reduce the per-work-group results until a single pair remains,
-    // swapping read and write buffers each round
-    GLuint currentNumItems = totalWorkGroups;
-    OpenGLBuffer* readBuffer = &intermediateBoundsBufferA;
-    OpenGLBuffer* writeBuffer = &intermediateBoundsBufferB;
-
-    while (currentNumItems > 1) {
-        const int workGroups = (currentNumItems + BLOCK_SIZE - 1) / BLOCK_SIZE;
-        this->boundingBoxPass2->use();
-        this->boundingBoxPass2->setInt("numInputItems", currentNumItems);
-
-        readBuffer->bindBufferBase(6);
-        writeBuffer->bindBufferBase(7);
-
-        glDispatchCompute(workGroups, 1, 1);
-        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-        currentNumItems = workGroups;
-        std::swap(readBuffer, writeBuffer);
     }
 
-    /*
-    After the loop, currentNumItems is 1.
-    The 'readBuffer' now holds the ID of the buffer containing the single final min/max pair at index 0.
-    Copy this pair from the intermediate buffer to the final output buffer.
-    */
+    const GLsizeiptr boundsSize = sizeof(glm::vec4) * 2 * blocks(n, kReductionBlock);
+    const GLsizeiptr subTreeNodes = static_cast<GLsizeiptr>(n) * kNodesPerParticle;
 
-    // Set the bounding box of the root node
-    this->resetOctree->use();
-    glDispatchCompute(64, 1, 1); // Just the root node :P
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    boundsBufferA.create(boundsSize, nullptr, GL_DYNAMIC_COPY);
+    boundsBufferB.create(boundsSize, nullptr, GL_DYNAMIC_COPY);
+    nodesBuffer.create(sizeof(Node) * (fatherTreeNodes + subTreeNodes), nullptr, GL_DYNAMIC_COPY);
+    tasksBuffer.create(sizeof(glm::ivec2) * totalTasks, nullptr, GL_DYNAMIC_COPY);
+    particleOffsetsBuffer.create(sizeof(glm::ivec2) * n, nullptr, GL_DYNAMIC_COPY);
+    blockSumsBuffer.create(sizeof(int) * blocks(totalTasks, kPrefixSumBlock), nullptr, GL_DYNAMIC_COPY);
+    taskParticlesBuffer.create(sizeof(int) * n, nullptr, GL_DYNAMIC_COPY);
+    subTreeParentsBuffer.create(sizeof(int) * subTreeNodes, nullptr, GL_DYNAMIC_COPY);
+    subTreeNodeCountsBuffer.create(sizeof(int) * totalTasks, nullptr, GL_DYNAMIC_COPY);
+    subTreeParentCountsBuffer.create(sizeof(int) * totalTasks, nullptr, GL_DYNAMIC_COPY);
+
+    nodesBuffer.bindBase(5);
+    tasksBuffer.bindBase(9);
+    particleOffsetsBuffer.bindBase(10);
+    blockSumsBuffer.bindBase(11);
+    taskParticlesBuffer.bindBase(12);
+    subTreeParentsBuffer.bindBase(13);
+    subTreeNodeCountsBuffer.bindBase(14);
+    subTreeParentCountsBuffer.bindBase(15);
 }
 
 /**
- * Establishes the bounding box of the root node and resets the octree
- * O(n)
- * @param p Particles
+ * Parallel reduction. The first pass writes one min/max pair per work group; the second
+ * pass repeats on its own output until a single pair is left.
  */
-void ParallelOctreeGPU::reset(ParticleSystem* p) {
-    
+void ParallelOctreeGPU::computeBoundingBox() {
+    boundsBufferA.bindBase(6);
+    boundingBoxPass1.use();
+    boundingBoxPass1.setInt("numParticles", totalParticles);
+    boundingBoxPass1.dispatch(totalParticles, kReductionBlock);
 
-	this->computeBoundingBox(p);
+    const OpenGLBuffer *input = &boundsBufferA;
+    const OpenGLBuffer *output = &boundsBufferB;
+    boundingBoxPass2.use();
+    for (int items = blocks(totalParticles, kReductionBlock); items > 1; items = blocks(items, kReductionBlock)) {
+        input->bindBase(6);
+        output->bindBase(7);
+        boundingBoxPass2.setInt("numInputItems", items);
+        boundingBoxPass2.dispatch(items, kReductionBlock);
+        std::swap(input, output);
+    }
 
-    this->nodeCount = 0;
-    this->parentCount = 0;
-
-    this->resetTasksBuffer();
-
+    // The next shaders read the final pair from binding 6
+    input->bindBase(6);
+    resetOctree.use();
+    resetOctree.dispatch(1, 1);
 }
 
-/*
-* Subdivides the octree until the maximum depth is reached
-* The octree is expanded in a parallel way level by level
-* Not inserting the particles yet
-*/
+void ParallelOctreeGPU::build() {
+    resetTasks.use();
+    resetTasks.setInt("totalTasks", totalTasks);
+    resetTasks.dispatch(totalTasks, 256);
+
+    expandTree();
+    assignParticlesToTasks();
+
+    // One thread per task inserts that task's particles into its own slice of the node
+    // array, so no two threads ever write to the same node
+    insertParticles.use();
+    insertParticles.setInt("totalTasks", totalTasks);
+    insertParticles.setInt("fatherTreeNodes", fatherTreeNodes);
+    insertParticles.dispatch(totalTasks, 256);
+
+    propagate();
+    prune();
+}
+
+/**
+ * Subdivides the father tree one level per dispatch. No particles are involved yet.
+ */
 void ParallelOctreeGPU::expandTree() {
-    int level = 0;
-    bool firstNode = true;
-    int workGroups;
-    while (level < maxDepth) {
-        const int currentNodeCount = nodeCount;
-        nodeCount += ipow(8, level);
-        expander->use();
-        expander->setInt("currentNodeCount", currentNodeCount);
-        expander->setInt("nextLevelNode", nodeCount);
-        expander->setBool("firstNode", firstNode);
-        workGroups = (nodeCount - currentNodeCount + 256 - 1) / 256;
-        glDispatchCompute(workGroups, 1, 1);
-        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-        level++;
-        firstNode = false;
+    int levelStart = 0;
+    int levelSize = 1;
+    expandOctree.use();
+    for (int level = 0; level < maxDepth; level++) {
+        expandOctree.setInt("levelStart", levelStart);
+        expandOctree.setInt("levelSize", levelSize);
+        expandOctree.dispatch(levelSize, 256);
+        levelStart += levelSize;
+        levelSize *= 8;
     }
-    this->parentCount = this->nodeCount; // The parent count is the same as the node count
-    this->nodeCount += ipow(8, level);
 }
 
 /**
- * Prepares the tasks for the parallel insertion of particles
- * Each task is one node of the last level of the octree
- * Assigns the particles to the tasks
- * O(n)
+ * Groups the particle indices by task: count, prefix sum, scatter.
  */
-void ParallelOctreeGPU::prepareTasks(ParticleSystem* p) {
-    int workGroups;
+void ParallelOctreeGPU::assignParticlesToTasks() {
+    countParticlesPerTask.use();
+    countParticlesPerTask.setInt("totalTasks", totalTasks);
+    countParticlesPerTask.setInt("totalParticles", totalParticles);
+    countParticlesPerTask.setInt("maxDepth", maxDepth);
+    countParticlesPerTask.dispatch(totalParticles, 256);
 
-    // ============================================
-    // Count particles per task
-    countParticlesPerTask->use();
-    countParticlesPerTask->setInt("totalTasks", totalTasks);
-    countParticlesPerTask->setInt("totalParticles", p->size());
-    countParticlesPerTask->setInt("maxDepth", maxDepth);
-    workGroups = (p->size() + 256 - 1) / 256;
-    glDispatchCompute(workGroups, 1, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-	// ============================================
-    
-    // ============================================
-	// Prefix sum of the particles per task
-    prefixSum->use();
-    prefixSum->setInt("N", totalTasks);
-    prefixSum->setBool("secondPass", false);
-    workGroups = (totalTasks + (1024 * 2) - 1) / (1024 * 2);
-    glDispatchCompute(workGroups, 1, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    // Prefix sum inside each block of tasks, then over the block totals
+    const int taskBlocks = blocks(totalTasks, kPrefixSumBlock);
+    prefixSum.use();
+    prefixSum.setInt("N", totalTasks);
+    prefixSum.setBool("secondPass", false);
+    prefixSum.dispatch(totalTasks, kPrefixSumBlock);
+    prefixSum.setInt("N", taskBlocks);
+    prefixSum.setBool("secondPass", true);
+    prefixSum.dispatch(taskBlocks, kPrefixSumBlock);
 
-    prefixSum->use();
-    prefixSum->setInt("N", workGroups);
-    prefixSum->setBool("secondPass", true);
-    workGroups = (workGroups + (1024 * 2) - 1) / (1024 * 2);
-    glDispatchCompute(workGroups, 1, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
+    addBlockSums.use();
+    addBlockSums.setInt("N", totalTasks);
+    addBlockSums.dispatch(totalTasks, 1024);
 
-    addBlockSums->use();
-    addBlockSums->setInt("N", totalTasks);
-    workGroups = (totalTasks + 1024 - 1) / 1024;
-    glDispatchCompute(workGroups, 1, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-    // ============================================
-
-    // ============================================
-    // Distribute the task Particles indexes
-	// Store the indexes of the particles of each task in the taskParticlesIndexesBuffer
-    distributor->use();
-    distributor->setInt("totalParticles", p->size());
-    distributor->setInt("totalTasks", totalTasks);
-    workGroups = (p->size() + 256 - 1) / 256;
-    glDispatchCompute(workGroups, 1, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-    // ============================================
-
+    distributeParticles.use();
+    distributeParticles.setInt("totalParticles", totalParticles);
+    distributeParticles.setInt("totalTasks", totalTasks);
+    distributeParticles.dispatch(totalParticles, 256);
 }
 
 /**
- * Builds every subtree in one dispatch: one thread per task inserts that task's
- * particles into its own arena, so no two threads ever touch the same node.
- */
-void ParallelOctreeGPU::executeTasks() {
-
-    inserter->use();
-    inserter->setInt("totalTasks", totalTasks);
-    inserter->setInt("fatherTreeTotalNodes", fatherMaxNodes);
-    int workGroups = (totalTasks + 256 - 1) / 256;
-    glDispatchCompute(workGroups, 1, 1);
-    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-}
-
-/**
- * Inserts the particles
- * @param p particles
- */
-void ParallelOctreeGPU::insert(ParticleSystem* p) {
-    this->expandTree();
-
-    this->prepareTasks(p);
-
-    this->executeTasks();
-
-    this->propagate();
-
-    this->prune();
-
-}
-
-
-/**
- * Rewires the tree so empty nodes are skipped during the force walk: occupied
- * children are chained through their `next` links and parents point at the first
- * occupied one. Done level by level, top-down, because a level's links depend on
- * the level above having been fixed up first.
- */
-void ParallelOctreeGPU::prune() {
-    // Prune the father octree first
-    int level = 0;
-    int left = 0;
-    int right = ipow(8, level);
-
-    while (level < maxDepth) {
-        pruneFather->use();
-        pruneFather->setInt("left", left);
-        pruneFather->setInt("right", right);
-        glDispatchCompute((right - left + 256 - 1) / 256, 1, 1);
-        glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-
-		left = right; // The left is the right of the previous level
-        level++;
-		right += ipow(8, level);
-    }
-
-   	// Prune the subtrees
-	pruneSubtrees->use();
-	pruneSubtrees->setInt("totalTasks", totalTasks);
-	glDispatchCompute((totalTasks + 256 - 1) / 256, 1, 1);
-	glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-  
-
-}
-
-
-/**
- * Rolls mass and center of mass up the father tree so each internal node summarizes
- * the cluster below it. Runs bottom-up one level per dispatch: a whole level can be
- * done in parallel, but a level must finish before its parents read it.
+ * Accumulates masses up the father tree, one level per dispatch, starting just above the
+ * tasks. (Each task already propagated its own subtree during insertion.)
  */
 void ParallelOctreeGPU::propagate() {
-    // Propagate
-    int level = maxDepth - 1;
-    int right = parentCount;
-    int processedNumNodes = ipow(8, level);
-
-    while (level >= 0) {
-		const int left = parentCount - processedNumNodes;
-        propagateFather->use();
-		propagateFather->setInt("left", left);
-		propagateFather->setInt("right", right);
-		glDispatchCompute((right - left + 256 - 1) / 256, 1, 1);
-		glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
-        right = left; 
-        level--; 
-        processedNumNodes += ipow(8, level);
+    int levelSize = totalTasks / 8;
+    int levelStart = fatherTreeNodes - totalTasks - levelSize;
+    propagateFather.use();
+    for (int level = maxDepth - 1; level >= 0; level--) {
+        propagateFather.setInt("levelStart", levelStart);
+        propagateFather.setInt("levelSize", levelSize);
+        propagateFather.dispatch(levelSize, 256);
+        levelSize /= 8;
+        levelStart -= levelSize;
     }
 }
 
 /**
- * Resets the tasks
+ * Unlinks empty nodes, top-down: the links of a level depend on the level above
+ * having been corrected first. The subtrees are independent and go last.
  */
-void ParallelOctreeGPU::resetTasksBuffer() {
+void ParallelOctreeGPU::prune() {
+    int levelStart = 0;
+    int levelSize = 1;
+    pruneFather.use();
+    for (int level = 0; level < maxDepth; level++) {
+        pruneFather.setInt("levelStart", levelStart);
+        pruneFather.setInt("levelSize", levelSize);
+        pruneFather.dispatch(levelSize, 256);
+        levelStart += levelSize;
+        levelSize *= 8;
+    }
 
-
-	// Reset the tasks
-	resetTasks->use();
-	resetTasks->setInt("totalTasks", totalTasks);
-	glDispatchCompute((totalTasks + 256 - 1) / 256, 1, 1);
-	glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT);
-
+    pruneSubtrees.use();
+    pruneSubtrees.setInt("totalTasks", totalTasks);
+    pruneSubtrees.dispatch(totalTasks, 256);
 }
-
-ParallelOctreeGPU::~ParallelOctreeGPU() = default;

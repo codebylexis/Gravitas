@@ -1,12 +1,12 @@
 #version 430 core
 
-#define BLOCK_SIZE 256
+// Writes each particle index into its task's slice of taskParticles
 
-layout( local_size_x = BLOCK_SIZE, local_size_y =1, local_size_z = 1  ) in;
+layout(local_size_x = 256) in;
 
 struct Task {
-    int root;
-    int totalParticles;
+    int root;           // father tree leaf this task hangs from, -1 if it has no particles
+    int totalParticles; // particle count, turned into an inclusive prefix sum by prefixSum.glsl
 };
 
 layout(std430, binding=9) buffer tasksBuffer
@@ -16,36 +16,22 @@ layout(std430, binding=9) buffer tasksBuffer
 
 layout(std430, binding=10) buffer particleOffsetsBuffer
 {
-    ivec2 particleOffsets[];    // .x = storing offset, .y = nodeId
+    ivec2 particleOffsets[]; // .x = position inside the task's slice, .y = node index
 };
 
-layout(std430, binding=12) buffer taskParticlesIndexesBuffer
+layout(std430, binding=12) buffer taskParticlesBuffer
 {
-    int taskParticlesIndexes[];
+    int taskParticles[];
 };
-
 
 uniform int totalParticles;
 uniform int totalTasks;
 
-
-
-int getTotalParticles(int taskId) {
-    return (taskId >= 0) ? tasks[taskId].totalParticles: 0;
-}
-
 void main(){
-    uint particleId = gl_GlobalInvocationID.x;
-
+    const uint particleId = gl_GlobalInvocationID.x;
     if (particleId >= totalParticles) return;
 
-    const int nodeId = particleOffsets[particleId].y;
-    const int taskId = nodeId % totalTasks; 
-    
-    const int prevTaskTotalParticles = getTotalParticles(taskId-1);
-    const int offset = particleOffsets[particleId].x;
-
-    
-    taskParticlesIndexes[prevTaskTotalParticles+offset] = int(particleId);
-
+    const int taskId = particleOffsets[particleId].y % totalTasks;
+    const int sliceStart = taskId > 0 ? tasks[taskId - 1].totalParticles : 0;
+    taskParticles[sliceStart + particleOffsets[particleId].x] = int(particleId);
 }

@@ -5,7 +5,7 @@
 enum InitializationType{
     CUBE = 1,        // particles scattered randomly inside a cube
     GALAXY = 2,      // rotating disk (galaxy approximation)
-    LAGRANGE = 3,    // 3-body equilateral triangle, zero initial velocity
+    LAGRANGE = 3,    // 3 bodies orbiting on an equilateral triangle
     SPHERE = 4,      // particles on the surface of a sphere
     BALL = 5,        // particles distributed throughout a solid ball
     CUBE_SURFACE = 6,// particles on the surface of a cube

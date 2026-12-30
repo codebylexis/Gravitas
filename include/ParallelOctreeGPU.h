@@ -1,55 +1,43 @@
-
-
 #ifndef PARALLELOCTREEGPU_H
 #define PARALLELOCTREEGPU_H
 
-#include <ComputeShader.h>
-#include <OpenGLBuffer.h>
-#include <ParticleSystem.h>
 #include <memory>
+#include "ComputeShader.h"
+#include "OpenGLBuffer.h"
 
-
-
-class ParallelOctreeGPU{
+// Octree built by compute shaders, using the same two tiers as ParallelOctreeCPU: a fully
+// subdivided father tree whose leaves are the tasks, plus one subtree per task.
+// All the data stays in GPU buffers; the CPU only sets uniforms and dispatch sizes.
+class ParallelOctreeGPU {
 public:
-    ParallelOctreeGPU(int n);
-    virtual ~ParallelOctreeGPU();
-    void insert(ParticleSystem* p);
-    int getMaxNodes() const {
-        return this->fatherMaxNodes + this->totalParticles * 21;
-    }
-	int getFatherTreeNodes() const{
-		return this->fatherMaxNodes;
-	}
-    void reset(ParticleSystem* p);
-    
-    int totalTasks;
-    int maxDepth;
-    int fatherMaxNodes;
-	int nodeCount;
-	int parentCount;
-    int totalParticles;
+    explicit ParallelOctreeGPU(int n);
 
+    // Computes the bounding box of all particles, leaves it at binding 6, and resets the root
+    void computeBoundingBox();
 
+    // Builds the tree. computeBoundingBox() must have run first.
+    void build();
 
-
-
-
-    OpenGLBuffer intermediateBoundsBufferA, intermediateBoundsBufferB, parentsBuffer, nodesBuffer, tasksBuffer, particlesOffsetsBuffer, blockSumsBuffer, taskParticlesIndexesBuffer, subTreeParentsBuffer, subTreeNodeCountsBuffer, subTreeParentCountsBuffer, assertBuffer;
+    int getFatherTreeNodes() const { return fatherTreeNodes; }
 
 private:
-    void initSSBOs(int n);
-	void computeBoundingBox(ParticleSystem* p);
-    void prune();
-    void propagate();
-    void resetTasksBuffer();
-    void initComputeShaders();
+    int totalParticles;
+    int maxDepth = 0;         // levels below the root in the father tree
+    int totalTasks = 1;       // leaves of the father tree: 8^maxDepth
+    int fatherTreeNodes = 1;  // all nodes of the father tree
+
+    OpenGLBuffer boundsBufferA, boundsBufferB, nodesBuffer, tasksBuffer, particleOffsetsBuffer,
+        blockSumsBuffer, taskParticlesBuffer, subTreeParentsBuffer, subTreeNodeCountsBuffer,
+        subTreeParentCountsBuffer;
+
+    ComputeShader boundingBoxPass1, boundingBoxPass2, resetOctree, resetTasks, expandOctree,
+        countParticlesPerTask, prefixSum, addBlockSums, distributeParticles, insertParticles,
+        propagateFather, pruneFather, pruneSubtrees;
+
     void expandTree();
-    void prepareTasks(ParticleSystem* p);
-    void executeTasks();
-    std::unique_ptr<Shader> expander, distributor, inserter, resetOctree, boundingBoxPass1, boundingBoxPass2, resetTasks, countParticlesPerTask, prefixSum, addBlockSums, propagateFather, pruneFather, pruneSubtrees;
+    void assignParticlesToTasks();
+    void propagate();
+    void prune();
 };
-
-
 
 #endif //PARALLELOCTREEGPU_H

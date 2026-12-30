@@ -1,90 +1,41 @@
-#include <fstream>
-#include <iostream>
-#include <sstream>
-#include <string>
-#include <vector>
 #include "ParticleSystemFile.h"
+#include <cstdio>
+#include <fstream>
+#include <stdexcept>
+#include <utility>
 
-ParticleSystemFile::ParticleSystemFile(std::string filePath) : path(filePath){}
+ParticleSystemFile::ParticleSystemFile(std::string filePath) : path(std::move(filePath)) {}
 
-std::unique_ptr<ParticleSystem> ParticleSystemFile::generateParticles(glm::vec3 worldDimensions, const bool usesGPU) {
+std::unique_ptr<ParticleSystem> ParticleSystemFile::generateParticles(glm::vec3) {
     std::ifstream file(path);
     if (!file) {
-        std::cerr << "Failed to open file: " << path << std::endl;
-        exit(EXIT_FAILURE); // Terminate the program
+        throw std::runtime_error("Failed to open particle file: " + path);
     }
 
     std::string line;
+    size_t expected = 0;
     std::getline(file, line);
-    int totalParticles = 0;
-    if (line.find("Particle System with ") != std::string::npos) {
-        // Extract total particles from the first line
-        std::string particlesCountStr = line.substr(line.find("with ") + 5);
-        totalParticles = std::stoi(particlesCountStr);
-    } else {
-        std::cerr << "Invalid file format. Unable to determine total particles." << std::endl;
-        exit(EXIT_FAILURE); // Terminate the program
+    if (std::sscanf(line.c_str(), "Particle System with %zu particles", &expected) != 1 || expected == 0) {
+        throw std::runtime_error(path + " must start with \"Particle System with N particles:\"");
     }
 
+    // The mass is the last field of each particle. Other lines, such as the particle id
+    // and the acceleration, are not needed: accelerations are recomputed from the positions.
     std::vector<Particle> particles;
-
-    int currentParticleIndex = 0;
-    glm::vec3 position, velocity, acceleration;
-    float mass;
-
-    while (std::getline(file, line)) {
-        std::istringstream iss(line);
-
-        if (line.find("Particle ID") != std::string::npos) {
-            // Skip particle ID line
-            continue;
-        } else if (line.find("Position:") != std::string::npos) {
-            // Extract particle position
-            iss.ignore(std::numeric_limits<std::streamsize>::max(), '(');
-            std::string posX, posY, posZ;
-            std::getline(iss, posX, ',');
-            std::getline(iss, posY, ',');
-            std::getline(iss, posZ, ')');
-            position.x = std::stof(posX);
-            position.y = std::stof(posY);
-            position.z = std::stof(posZ);
-        } else if (line.find("Velocity:") != std::string::npos) {
-            // Extract particle velocity
-            iss.ignore(std::numeric_limits<std::streamsize>::max(), '(');
-            std::string velX, velY, velZ;
-            std::getline(iss, velX, ',');
-            std::getline(iss, velY, ',');
-            std::getline(iss, velZ, ')');
-            velocity.x = std::stof(velX);
-            velocity.y = std::stof(velY);
-            velocity.z = std::stof(velZ);
-        }
-        else if (line.find("Acceleration:") != std::string::npos) {
-            // Extract particle acceleration
-            iss.ignore(std::numeric_limits<std::streamsize>::max(), '(');
-            std::string accX, accY, accZ;
-            std::getline(iss, accX, ',');
-            std::getline(iss, accY, ',');
-            std::getline(iss, accZ, ')');
-            acceleration.x = std::stof(accX);
-            acceleration.y = std::stof(accY);
-            acceleration.z = std::stof(accZ);
-        } else if (line.find("Mass:") != std::string::npos) {
-            // Extract particle mass
-            std::string massStr = line.substr(line.find(":") + 1);
-            mass = std::stof(massStr);
-
-            // Create Particle instance with extracted data
-			particles.push_back(Particle(position, velocity, acceleration, mass));
-            currentParticleIndex++;
-
-            if (currentParticleIndex >= totalParticles) {
-                break; // Stop reading the file if all particles have been processed
-            }
+    Particle current{glm::vec3(0.f), glm::vec3(0.f), 0.f};
+    glm::vec3 v;
+    while (particles.size() < expected && std::getline(file, line)) {
+        if (std::sscanf(line.c_str(), " Position: (%f, %f, %f)", &v.x, &v.y, &v.z) == 3) {
+            current.position = v;
+        } else if (std::sscanf(line.c_str(), " Velocity: (%f, %f, %f)", &v.x, &v.y, &v.z) == 3) {
+            current.velocity = v;
+        } else if (std::sscanf(line.c_str(), " Mass: %f", &current.mass) == 1) {
+            particles.push_back(current);
         }
     }
-    file.close();
-
-
-    return std::make_unique<ParticleSystem>(particles, usesGPU);
+    if (particles.size() != expected) {
+        throw std::runtime_error(path + " declares " + std::to_string(expected) + " particles but contains "
+                                 + std::to_string(particles.size()));
+    }
+    return std::make_unique<ParticleSystem>(particles);
 }

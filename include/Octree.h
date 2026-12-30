@@ -1,47 +1,50 @@
-#include "ParticleSystem.h"
-#include "Node.h"
-
 #ifndef OCTREE_H
 #define OCTREE_H
 
+#include <atomic>
+#include <vector>
+#include "Node.h"
+#include "ParticleSystem.h"
+
 // Sequential Barnes-Hut octree for 3-D N-body simulation.
 //
-// Each frame the tree is rebuilt from scratch in three passes:
-//   1. reset()     — clear the tree and recompute the root bounding box
-//   2. insert()    — insert all particles one by one (average O(n log n))
-//   3. propagate() — bottom-up pass to accumulate mass / center-of-mass
-//   4. prune()     — remove empty branches so the traversal skips them
+// Each frame build() reconstructs the tree from scratch:
+//   1. reset      — the root becomes an empty leaf spanning all particles
+//   2. insert     — particles are added one by one, splitting occupied leaves
+//   3. propagate  — bottom-up pass accumulating mass and center of mass
+//   4. prune      — empty nodes are unlinked so the traversal never visits them
 //
-// Force evaluation calls computeGravityForce() per particle, which walks
-// the tree with a stackless linked-list traversal using each node's "next"
-// pointer (see Node.h for the packed layout).
+// Nodes come from one flat array. If it fills up, the build is abandoned, the array
+// is doubled and the tree is rebuilt, so no particle distribution can overflow it.
 class Octree {
-    public:
-      Octree(){}
-      Octree(int n);
-      virtual void reset(ParticleSystem* p);
-      virtual ~Octree();
-      virtual void insert(glm::vec4 pos, glm::vec4 mass, int root);
-      virtual void propagate();
-      virtual glm::vec4 computeGravityForce(glm::vec4& pos, float squaredSoftening, float G);
-      virtual void prune();
-      virtual Node *getNodes();
-      virtual int getNodeCount();
-      virtual int getMaxNodes();
-      virtual void setNodes(Node *newNodes);
-    protected:
-      Node* nodes;       // flat array of all tree nodes
-      int *parents;      // indices of internal (parent) nodes, used for bottom-up propagation
-      int parentCount;   // number of internal nodes currently in use
-      int maxNodes;      // capacity of the nodes array
-      int nodeCount;     // number of nodes currently in use
-      float theta;       // Barnes-Hut approximation threshold (stored as theta^2)
-      virtual void adjustBoundingBox(ParticleSystem* p);
-      virtual void insertParticle(glm::vec4 pos, glm::vec4 mass, int i);
-      virtual void subdivide(int i);
-      virtual int getNextNode(glm::vec4 pos, int i);
+public:
+    explicit Octree(int n);
+    virtual ~Octree() = default;
+
+    virtual void build(const ParticleSystem &particles);
+
+    // Net gravitational acceleration at pos, using the Barnes-Hut approximation
+    glm::vec3 computeGravityForce(const glm::vec3 &pos, float squaredSoftening) const;
+
+protected:
+    std::vector<Node> nodes;
+    std::atomic<int> nodeCount{0};  // atomic because parallel builders share the array
+
+    void reset(const glm::vec3 &minB, const glm::vec3 &maxB);
+    void grow();
+    int getChildContaining(const glm::vec3 &pos, int i) const;
+
+    // `parents` records every node that gets split, in top-down order.
+    // Both functions return false if the node array is full.
+    bool subdivide(int i, std::vector<int> &parents);
+    bool insert(const glm::vec3 &pos, float mass, int root, std::vector<int> &parents);
+
+    void propagate(const std::vector<int> &parents);
+    void prune(const std::vector<int> &parents);
+
+private:
+    std::vector<int> parents;
+    bool tryBuild(const ParticleSystem &particles);
 };
-
-
 
 #endif //OCTREE_H

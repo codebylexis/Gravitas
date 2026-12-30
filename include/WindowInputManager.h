@@ -1,34 +1,22 @@
-
-
 #ifndef N_BODY_WINDOWINPUTMANAGER_H
 #define N_BODY_WINDOWINPUTMANAGER_H
-#include "Window.h"
+
 #include "ParticleSimulation.h"
 #include "RenderLoop.h"
-#include <memory>
+#include "Window.h"
+
+// Connects keyboard, mouse and window events to the simulation.
+// Must stay alive for as long as the window receives events.
 class WindowInputManager {
 public:
-    WindowInputManager(Window *win, RenderLoop *loop, std::shared_ptr<ParticleSimulation> particleSimulation);
-    // Callbacks
-    void setKeyCallback();
-    void setMouseButtonCallback();
-    // Resizeable window
-    void setFramebufferSizeCallback();
-    // Cursor movement
-    void setMouseMovementCallback();
-    // Mouse scroll callback
-    void setScrollCallback();
+    WindowInputManager(const Window &window, RenderLoop &loop, ParticleSimulation &simulation);
 
-    RenderLoop *getRenderLoop();
-    Window *getWindow();
-    std::shared_ptr<ParticleSimulation> getParticleSimulation() {
-		return this->particleSimulation;
-    }
 private:
-    Window *window;
-    RenderLoop *renderLoop;
-	std::shared_ptr<ParticleSimulation> particleSimulation;
-};
+    const Window &window;
+    RenderLoop &renderLoop;
+    ParticleSimulation &simulation;
 
+    void onKeyPressed(int key);
+};
 
 #endif //N_BODY_WINDOWINPUTMANAGER_H

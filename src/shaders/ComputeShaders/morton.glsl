@@ -6,7 +6,7 @@ layout( local_size_x = BLOCK_SIZE, local_size_y =1, local_size_z = 1  ) in;
 
 layout(std430, binding=0) buffer positionsBuffer
 {
-	vec4 positions[];
+    vec4 positions[];
 };
 
 struct KeyIndex{
@@ -16,18 +16,17 @@ struct KeyIndex{
 
 layout(std430, binding=16) buffer mortonBuffer
 {
-	KeyIndex mortonCodes[];    
+    KeyIndex mortonCodes[];    
 };
 
 
-layout(std430, binding = 6) buffer InputBoundsBuffer { // Bound to partialA or partialB
+layout(std430, binding = 6) buffer InputBoundsBuffer {
     vec4 inputBounds[]; // inputBounds[0] = minBoundary; inputBounds[1] = maxBoundary
 };
 
 uniform int actualNumParticles;
 uniform int paddedNumParticles;
 
-#define MORTON_CODE_BITS 10 // 10 bits for each dimension
 #define GRID_RESOLUTION 1024 // 2^10
 #define GRID_MASK (GRID_RESOLUTION - 1) // 1023
 
@@ -45,7 +44,7 @@ uint expandBits(uint v){
 // Calculates the 3D Morton code for a normalized position [0, 1]^3
 uint morton3D(vec3 normPos) {
     // Scale normalized coordinates to integer grid coordinates
-    // Multiply by GRID_RESOLUTION - 1 for range [0, 1023] when MORTON_CODE_BITS = 10
+    // Multiply by GRID_RESOLUTION - 1 for range [0, 1023]
     const uint ix = uint(min(max(normPos.x * float(GRID_RESOLUTION), 0.f), float(GRID_MASK)));
     const uint iy = uint(min(max(normPos.y * float(GRID_RESOLUTION), 0.f), float(GRID_MASK)));
     const uint iz = uint(min(max(normPos.z * float(GRID_RESOLUTION), 0.f), float(GRID_MASK)));
@@ -66,33 +65,33 @@ uint morton3D(vec3 normPos) {
 
 // Function to normalize the position to the range [0, 1]
 vec3 normalizedPos(vec3 pos, vec3 minBoundary, vec3 maxBoundary){
-	vec3 extent = maxBoundary - minBoundary;
-	extent = max(extent, vec3(1e-6)); // Avoid division by zero
+    vec3 extent = maxBoundary - minBoundary;
+    extent = max(extent, vec3(1e-6)); // Avoid division by zero
 
-	// Normalize the position to the range [0, 1]
-	vec3 normalizedPos = (pos - minBoundary) / extent;
-	return clamp(normalizedPos, vec3(0.0), vec3(1.0)); // Ensure normalizedPos is within bounds [0, 1]
+    // Normalize the position to the range [0, 1]
+    vec3 normalizedPos = (pos - minBoundary) / extent;
+    return clamp(normalizedPos, vec3(0.0), vec3(1.0)); // Ensure normalizedPos is within bounds [0, 1]
 }
 
 
 void main(){
-	int globalId = int(gl_GlobalInvocationID.x);
+    int globalId = int(gl_GlobalInvocationID.x);
 
     if(globalId >= paddedNumParticles) return; 
 
     if(globalId >= actualNumParticles) {
         mortonCodes[globalId].mortonCode = 0xFFFFFFFFu; // Set Morton code to infinity
         return; // Skip threads that are not needed
-    }	
-	
+    }    
+    
     // Compute Morton code for the particle
 
-	const vec3 pos = positions[globalId].xyz;
-	const vec3 minBoundary = inputBounds[0].xyz;
-	const vec3 maxBoundary = inputBounds[1].xyz;
+    const vec3 pos = positions[globalId].xyz;
+    const vec3 minBoundary = inputBounds[0].xyz;
+    const vec3 maxBoundary = inputBounds[1].xyz;
 
-	const vec3 normPos = normalizedPos(pos, minBoundary, maxBoundary);
+    const vec3 normPos = normalizedPos(pos, minBoundary, maxBoundary);
 
-	mortonCodes[globalId].mortonCode = morton3D(normPos);
+    mortonCodes[globalId].mortonCode = morton3D(normPos);
     mortonCodes[globalId].particleIndex = uint(globalId);
 }

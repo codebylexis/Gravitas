@@ -1,29 +1,22 @@
 #include "ParticleSystemCubeInitializer.h"
-#include <random>
-#include <glm/gtc/random.hpp>
-#include <chrono>
 
-ParticleSystemCubeInitializer::ParticleSystemCubeInitializer(size_t numParticles) : totalParticles(numParticles){}
+ParticleSystemCubeInitializer::ParticleSystemCubeInitializer(size_t numParticles, unsigned int seed) : totalParticles(numParticles), rng(seed) {}
 
-std::unique_ptr<ParticleSystem> ParticleSystemCubeInitializer::generateParticles(glm::vec3 worldDimensions, const bool usesGPU) {
+std::unique_ptr<ParticleSystem> ParticleSystemCubeInitializer::generateParticles(glm::vec3 worldDimensions) {
     std::vector<Particle> particles;
-    particles.reserve(this->totalParticles);
+    particles.reserve(totalParticles);
 
-    std::mt19937 mt(std::chrono::system_clock::now().time_since_epoch().count());
-    std::uniform_real_distribution<float> randDist(0, worldDimensions.x);
-    std::uniform_real_distribution<float> mass(0.8, 1.3);
+    const float maxVelocity = glm::length(worldDimensions) / 20.f;
+    const float averageMass = worldDimensions.x * worldDimensions.y * worldDimensions.z / totalParticles * 1.2f;
+    std::uniform_real_distribution<float> unit(0.f, 1.f);
+    std::uniform_real_distribution<float> velocity(-maxVelocity, maxVelocity);
+    std::uniform_real_distribution<float> massFactor(0.8f, 1.3f);
 
-
-    float length = glm::length(worldDimensions) / 20.f;
-
-    float worldVolume = worldDimensions.x * worldDimensions.y * worldDimensions.z;
-    float particleMass = (worldVolume / this->totalParticles) * 1.2;
-
-    for(size_t i = 0; i < totalParticles; i++){
-        glm::vec3 particlePos = (worldDimensions.z == 0) ? glm::vec3(randDist(mt), randDist(mt), 0.f) : glm::vec3(randDist(mt), randDist(mt), randDist(mt));
-        glm::vec3 initialVel = (worldDimensions.z == 0) ? glm::linearRand(glm::vec3(-length, -length, 0.f), glm::vec3(length, length, 0.f)) : glm::linearRand(glm::vec3(-length, -length, -length), glm::vec3(length, length, length));
-		particles.push_back(Particle(particlePos, initialVel, particleMass * mass(mt)));
+    for (size_t i = 0; i < totalParticles; i++) {
+        const glm::vec3 position = glm::vec3(unit(rng), unit(rng), unit(rng)) * worldDimensions;
+        const glm::vec3 initialVelocity(velocity(rng), velocity(rng), velocity(rng));
+        particles.push_back({position, initialVelocity, averageMass * massFactor(rng)});
     }
 
-    return std::make_unique< ParticleSystem>(particles, usesGPU);
+    return std::make_unique<ParticleSystem>(particles);
 }

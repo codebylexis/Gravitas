@@ -1,24 +1,14 @@
-
-
 #ifndef N_BODY_PARTICLESOLVERCPUSEQUENTIAL_H
 #define N_BODY_PARTICLESOLVERCPUSEQUENTIAL_H
+
 #include "ParticleSolver.h"
 
-
-class ParticleSolverCPUSequential: public ParticleSolver  {
+// Brute force, O(n^2), on a single CPU thread. The reference implementation.
+class ParticleSolverCPUSequential : public ParticleSolver {
 public:
     ParticleSolverCPUSequential(float timeStep, float squaredSoftening);
     void updateParticlePositions(ParticleSystem *particles) override;
-    bool usesGPU() override;
-    float getSquaredSoftening() override;
-
-
-protected:
-    float squaredSoftening;
-    float G;
-    float timeStep;
-    void computeGravityForce(ParticleSystem *particles, const unsigned int particleId);
+    bool usesGPU() const override { return false; }
 };
-
 
 #endif //N_BODY_PARTICLESOLVERCPUSEQUENTIAL_H

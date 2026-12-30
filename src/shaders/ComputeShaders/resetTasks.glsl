@@ -1,15 +1,11 @@
 #version 430 core
 
-#define BLOCK_SIZE 256
-
-layout( local_size_x = BLOCK_SIZE, local_size_y =1, local_size_z = 1  ) in;
-
+layout(local_size_x = 256) in;
 
 struct Task {
-    int root; 
-    int totalParticles;
+    int root;           // father tree leaf this task hangs from, -1 if it has no particles
+    int totalParticles; // particle count, turned into an inclusive prefix sum by prefixSum.glsl
 };
-
 
 layout(std430, binding=9) buffer tasksBuffer
 {
@@ -19,9 +15,7 @@ layout(std430, binding=9) buffer tasksBuffer
 uniform int totalTasks;
 
 void main(){
-    uint index = gl_GlobalInvocationID.x;
-    if(index >= totalTasks){
-        return;
-    }
-    tasks[index].totalParticles = 0;
+    const uint index = gl_GlobalInvocationID.x;
+    if (index >= totalTasks) return;
+    tasks[index] = Task(-1, 0);
 }

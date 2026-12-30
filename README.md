@@ -1,149 +1,182 @@
 # Gravitas
 
-A 3D N-body gravitational simulation built to explore CPU and GPU parallel programming. Particles interact through Newtonian gravity using algorithms ranging from brute-force O(n²) to Barnes-Hut O(n log n), with an OpenGL renderer that includes bloom post-processing.
+A 3D N-body gravitational simulation built to explore CPU and GPU parallel programming. Particles attract each other through Newtonian gravity, computed by seven interchangeable solvers that range from brute-force O(n²) to Barnes-Hut O(n log n). An OpenGL renderer draws them in real time with a bloom effect.
 
-## How it works
+![A disk of 20,000 particles collapsing into filaments and clusters](docs/galaxy.png)
 
-Each frame, the active solver computes a gravitational force on every particle, then integrates positions and velocities forward one timestep using leapfrog integration. A `ParticleSimulation` owns a `ParticleSystem` (the particle data), a `ParticleSolver` (the physics), and a `ParticleDrawer` (the renderer). For GPU solvers, particle data lives in an SSBO that both the compute shaders and vertex shader access directly — no CPU readback per frame.
+*20,000 particles after 120 steps with the parallel Barnes-Hut solver. Color shows speed: blue is slow, orange is faster, yellow is fastest.*
 
-### Brute-force solvers (v1–v4)
+## Quick start
 
-Every particle interacts with every other — O(n²) per frame.
+On macOS, first run `brew install cmake libomp`. See [Requirements](#requirements) for other systems.
 
-- **v1** — CPU sequential. Straightforward double loop.
-- **v2** — CPU parallel via OpenMP. The outer force loop is parallelized across threads.
-- **v3** — GPU compute shader. One thread per particle, reads all others from the SSBO.
-- **v4** — GPU tiled compute shader. Shared-memory tiling from [NVIDIA GPU Gems 3 Ch. 31](https://developer.nvidia.com/gpugems/gpugems3/part-v-physics-simulation/chapter-31-fast-n-body-simulation-cuda) loads tiles of particles into local memory, reducing global memory bandwidth by a factor of the tile size.
+```bash
+cmake -S . -B build
+cmake --build build --parallel
+./build/N-body -v 6 -n 20000 -t 0.004 -seed 1
+```
 
-### Barnes-Hut solvers (v5–v7)
+**Press Space to start**: the simulation opens paused. This command runs the simulation shown in these images.
 
-An octree is rebuilt every frame and used to approximate distant clusters, reducing complexity to O(n log n).
+![The same disk at steps 0, 50, 120 and 200](docs/evolution.png)
 
-The opening criterion is `s/d < θ` (θ = 0.5): if a node's size `s` divided by its distance `d` from the query particle is below the threshold, the node's aggregate mass is used instead of recursing into its children. Tree traversal is stackless — each node stores a precomputed `next` pointer so force computation is a single linked-list walk.
+## Each CPU version is faster than the last
 
-- **v5** — CPU sequential. Tree built and traversed on a single thread.
-- **v6** — CPU parallel via OpenMP. Force traversal parallelized across particles.
-- **v7** — GPU fully parallel. Tree construction and force traversal both run on the GPU entirely via compute shaders. See `BarnesHutExplained.md` for a full breakdown of the parallel construction pipeline.
+![Speedup of each CPU solver over v1 with 100,000 particles](docs/speedup.png)
 
-Plummer softening (ε²) is applied to all force calculations to prevent singularities when particles get very close.
+With 100,000 particles, one simulation step went from **13.2 seconds to 0.14 seconds** on the same laptop:
+
+| Step | What changed | Time per step | Over the previous one | Over v1 |
+|------|--------------|---------------|-----------------------|---------|
+| v1 | Brute force on one thread | 13,244 ms | | 1× |
+| v2 | Same algorithm on all cores | 3,421 ms | 3.9× | 3.9× |
+| v5 | Better algorithm on one thread | 1,064 ms | 3.2× | 12× |
+| v6 | Better algorithm on all cores | 139 ms | 7.7× | **95×** |
+
+A better algorithm on a single thread (v5) beats brute force on every core (v2), and combining both ideas (v6) multiplies the gains. The advantage of Barnes-Hut grows with the number of particles; below roughly 15,000, v2 is still faster than v5.
+
+v3, v4 and v7 move the same algorithms to the GPU. They are not timed here because macOS cannot run them. To measure them on a computer with OpenGL 4.3, build with `-DGRAVITAS_BUILD_TOOLS=ON` and run `./build/figures benchmark 7 100000`, which prints the milliseconds per step.
+
+## Solvers
+
+| `-v` | Algorithm | Runs on | Complexity | macOS |
+|------|-----------|---------|------------|-------|
+| 1 | Brute force | CPU, one thread | O(n²) | yes |
+| 2 | Brute force | CPU, all cores (OpenMP) | O(n²) | yes |
+| 3 | Brute force | GPU | O(n²) | no |
+| 4 | Brute force, tiled | GPU, shared memory | O(n²) | no |
+| 5 | Barnes-Hut | CPU, one thread | O(n log n) | yes |
+| 6 | Barnes-Hut | CPU, all cores (OpenMP) | O(n log n) | yes |
+| 7 | Barnes-Hut | GPU | O(n log n) | no |
+
+The GPU solvers use compute shaders, which need OpenGL 4.3. macOS stops at OpenGL 4.1, so only the CPU solvers run there.
+
+**Brute force** adds up the pull of every other particle. v4 follows [GPU Gems 3, chapter 31](https://developer.nvidia.com/gpugems/gpugems3/part-v-physics-simulation/chapter-31-fast-n-body-simulation-cuda): each work group loads tiles of 320 particles into shared memory, so global memory is read once per group instead of once per thread.
+
+**Barnes-Hut** rebuilds an octree every step and treats distant groups of particles as a single body. A node of size `s` at distance `d` is approximated when `s/d < θ`, with θ = 0.5. The tree walk is stackless: each node stores the index of the `next` node to visit.
+
+**Integration** is leapfrog in all seven solvers: velocities are kept half a step ahead of positions, which keeps orbits stable over long runs. Plummer softening (`-s`) avoids infinite forces when particles get very close.
 
 ### GPU Barnes-Hut pipeline (v7)
 
-The octree is built on the GPU each frame across several compute shader passes:
+Every phase is a compute shader; particle data never returns to the CPU.
 
-1. **Bounding box** — two-pass reduction to compute the world AABB from particle positions
-2. **Morton codes** — each particle's 3D position is mapped to a 30-bit Morton code
-3. **Bitonic sort** — particles sorted by Morton code to improve spatial locality and reduce warp divergence
-4. **Octree construction** — nodes inserted in parallel using a task-based scheme; `expandOctree`, `countParticlesPerTask`, `distributeParticles`, and `insertParticles` shaders build the tree iteratively
-5. **Propagation** — aggregate mass and center-of-mass computed bottom-up via `propagateFatherOctree`
-6. **Force calculation** — each particle traverses the tree with the `forceCalculateBarnesHut` shader using the stackless next-pointer traversal
-7. **Integration** — `updateParticles` applies leapfrog integration to advance positions and velocities
+1. **Bounding box** — parallel reduction over all positions
+2. **Morton sort** — bitonic sort along a Z-order curve, so nearby particles are close in memory
+3. **Expansion** — the upper tree levels are created one level at a time
+4. **Assignment** — count, prefix sum and scatter group the particles by subtree
+5. **Insertion** — one thread builds each subtree, without locks
+6. **Propagation** — masses and centers of mass flow up to the root
+7. **Pruning** — empty nodes are unlinked from the traversal
+8. **Forces and integration** — one thread per particle walks the tree, then moves the particle
+
+[BarnesHutExplained.md](BarnesHutExplained.md) covers each phase in detail.
+
+## Performance
+
+![Time per step against the number of particles, for the four CPU solvers](docs/performance.png)
+
+| Particles | v1 | v2 | v5 | v6 | v6 speedup over v1 |
+|---|---|---|---|---|---|
+| 1,000 | 1.3 ms | 0.4 ms | 1.6 ms | 0.6 ms | **2.0×** |
+| 10,000 | 129 ms | 33.2 ms | 40.8 ms | 8.1 ms | **16×** |
+| 20,000 | 521 ms | 130 ms | 98.9 ms | 18.2 ms | **29×** |
+| 100,000 | 13,244 ms | 3,421 ms | 1,064 ms | 139 ms | **95×** |
+
+Measured on an Apple M1 (8 cores) with a solid ball of particles (`-i 5`), without rendering.
+
+## Accuracy
+
+The test suite compares every solver with an exact sum over all pairs, for all the initial shapes plus dense clusters and coincident particles:
+
+| Solvers | Mean force error | Worst single particle |
+|---------|------------------|-----------------------|
+| Brute force (v1–v4) | < 0.001% | < 0.1% |
+| Barnes-Hut (v5–v7), θ = 0.5 | up to 3.2%, depending on the shape | 7.5% |
+
+A two-body circular orbit keeps its separation and energy within 0.1% after 5,000 steps (about 11 revolutions) in every solver.
+
+Run the tests with:
+
+```bash
+ctest --test-dir build --output-on-failure
+```
+
+The `gpu` test is skipped on computers without OpenGL 4.3. The GPU solvers have been verified on Mesa's software renderer (OpenGL 4.5), not on a physical GPU.
 
 ## Requirements
 
-- `cmake` ≥ 3.16
-- C++17 compiler (Clang on macOS, GCC or MSVC on Linux/Windows)
-- OpenGL 4.3+
-- `xorg-dev` (Linux only)
-- OpenMP (optional but recommended for v2, v6)
+- CMake 3.16 or newer, and a C++17 compiler
+- OpenMP — on macOS: `brew install libomp`
+- Python 3, used by glad to generate the OpenGL loader
+- OpenGL 4.1, or 4.3 for the GPU solvers
+- On Linux, the window system headers. On Debian and Ubuntu: `sudo apt install xorg-dev libwayland-dev libxkbcommon-dev`
 
-Dependencies (glfw, glad, glm) are fetched automatically by CMake on first build.
+CMake downloads GLFW, glad and GLM on the first build. With Visual Studio, build with `cmake --build build --config Release` and run `build\Release\N-body.exe`.
 
-## Build and run
+## Options
 
-```bash
-mkdir build && cd build
-cmake ..
-make -j$(nproc)            # Linux
-make -j$(sysctl -n hw.logicalcpu)   # macOS
-./N-body
-```
-
-On Windows, replace the last two steps with:
-```bash
-cmake --build . --config Release
-.\Release\N-body.exe
-```
-
-Default run (100 particles, galaxy disk, CPU sequential):
-```bash
-./N-body -v 1 -n 100 -i 2 -t 0.001 -s 0.0935
-```
-
-## Arguments
-
-| Flag | Description |
-|------|-------------|
-| `-v` | Solver version (1–7) |
-| `-n` | Number of particles |
-| `-i` | Initialization type (1–6) |
-| `-t` | Time step |
-| `-s` | Squared Plummer softening |
-| `-f` | Path to a particle system file |
-
-**Versions**
-
-| `-v` | Description | Complexity |
-|------|-------------|------------|
-| 1 | CPU sequential brute-force | O(n²) |
-| 2 | CPU parallel brute-force (OpenMP) | O(n²) |
-| 3 | GPU brute-force (compute shader) | O(n²) |
-| 4 | GPU tiled brute-force (shared memory) | O(n²) |
-| 5 | Barnes-Hut CPU sequential | O(n log n) |
-| 6 | Barnes-Hut CPU parallel (OpenMP) | O(n log n) |
-| 7 | Barnes-Hut GPU (fully parallel) | O(n log n) |
-
-> v5–v7 can become unstable with very large particle counts or near-collisions. For stable simulations use v1–v4.
-
-**Initializations**
+| Option | Description | Default |
+|--------|-------------|---------|
+| `-v` | Solver, 1–7 | 1 |
+| `-n` | Number of particles | 100 |
+| `-i` | Initial shape, 1–6 | 2 |
+| `-t` | Time step | 0.001 |
+| `-s` | Squared Plummer softening | 0.0935 |
+| `-seed` | Random seed, to repeat a run | random |
+| `-f` | Load the particles from a file | |
+| `-h` | Show the help | |
 
 | `-i` | Shape |
 |------|-------|
-| 1 | Cube (volume) |
-| 2 | Galaxy disk |
-| 3 | Lagrange triangle (3 bodies) |
-| 4 | Sphere surface |
-| 5 | Ball (solid sphere) |
+| 1 | Cube |
+| 2 | Galaxy disk. The seed picks a wide disk or a compact one with a random structure |
+| 3 | Three bodies orbiting on an equilateral triangle (ignores `-n`) |
+| 4 | Sphere surface. The seed decides whether it expands, collapses or spins |
+| 5 | Solid ball, which collapses |
 | 6 | Cube surface |
+
+![Four of the initial shapes](docs/shapes.png)
 
 ## Controls
 
 | Input | Action |
 |-------|--------|
-| Esc | Close |
-| Space | Pause / resume |
+| Space | Start / pause |
+| Click and drag | Rotate the camera |
 | Scroll | Zoom |
-| Click + drag | Rotate camera |
 | B | Toggle bloom |
 | I / D | Increase / decrease bloom intensity |
-| Q | Toggle point size |
+| Q | Toggle drawing closer particles larger (1,000 particles or more) |
+| Esc | Quit |
 
 ## Program structure
 
-```
-main.cpp
-├── RenderLoop            — GLFW window loop, dispatches update/draw each frame
-├── ParticleSimulation    — owns the system, solver, and drawer; handles CPU/GPU sync
-│   ├── ParticleSystem    — particle data (position, velocity, mass); manages the SSBO
-│   ├── ParticleSolver    — abstract base; one concrete class per version (v1–v7)
-│   │   ├── v1  ParticleSolverCPUSequential
-│   │   ├── v2  ParticleSolverCPUParallel
-│   │   ├── v3  ParticleSolverGPU
-│   │   ├── v4  ParticleSolverGPUTiled         (forceCalculationOptimized.glsl)
-│   │   ├── v5  ParticleSolverBHutCPUSeq
-│   │   ├── v6  ParticleSolverBHutCPUParallel
-│   │   └── v7  ParticleSolverBHutGPU
-│   │       └── ParallelOctreeGPU             — manages all BH compute shader passes
-│   └── ParticleDrawer    — vertex+fragment shader render; Bloom post-processing
-├── Camera                — arcball camera, projection/view matrices
-├── WindowInputManager    — GLFW keyboard/mouse callbacks
-└── ArgumentsParser       — CLI flag parsing
+```mermaid
+flowchart TD
+    main[main.cpp] --> Factory
+    main --> RenderLoop
+    main --> Input[WindowInputManager]
+    Factory -->|creates| Init[ParticleSystemInitializer<br/>one per shape]
+    Factory -->|creates| Solver[ParticleSolver<br/>one per version]
+    RenderLoop -->|update and draw| Sim[ParticleSimulation]
+    Input -->|camera, bloom, pause| Sim
+    Sim --> Solver
+    Sim --> System[ParticleSystem<br/>positions, velocities, masses]
+    Sim --> Drawer[ParticleDrawer<br/>Camera and Bloom]
+    Init -->|generates| System
+    Solver -->|v5| Octree
+    Solver -->|v6| OctreeCPU[ParallelOctreeCPU]
+    Solver -->|v7| OctreeGPU[ParallelOctreeGPU]
 ```
 
-To add a new solver: implement the `ParticleSolver` interface and wire it into `main.cpp` and `enums.h`.  
-To add a new initialization: implement `ParticleSystemInitializer` and wire it into `main.cpp` and `enums.h`.
+CPU solvers work on arrays in host memory, which are uploaded for drawing after each step. GPU solvers update the same OpenGL buffers the renderer reads.
 
-## Particle system file format
+To add a solver or a shape, implement `ParticleSolver` or `ParticleSystemInitializer` and register it in `enums.h` and `Factory.cpp`.
+
+To regenerate the images in this file, see [tools/make_figures.py](tools/make_figures.py).
+
+## Particle file format
 
 ```
 Particle System with 3 particles:
@@ -155,4 +188,4 @@ Mass: 0.625
 ...
 ```
 
-World dimensions are (5, 5, 5). Pass the file path with `-f path/to/file`.
+`Mass` must be the last field of each particle. The ID and acceleration are optional and ignored. The camera looks at (2.5, 2.5, 2.5), the center of the 5×5×5 region where the built-in shapes start.

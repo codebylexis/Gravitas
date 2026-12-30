@@ -1,19 +1,10 @@
 #include "ComputeShader.h"
 
+ComputeShader::ComputeShader(const std::string &fileName) {
+    link({compile(GL_COMPUTE_SHADER, fileName)});
+}
 
-ComputeShader::ComputeShader(const std::string &computeShaderPath): Shader(){
-    // Load vertex shader source code from file
-    std::string code = this->readFileToString(computeShaderPath);
-
-    // Compile shader
-    unsigned int shader = compileShader(GL_COMPUTE_SHADER, code.c_str());
-
-    // Create the shader program and attach shaders
-    this->ID = glCreateProgram();
-    glAttachShader(this->ID, shader);
-    glLinkProgram(this->ID);
-    this->checkCompileErrors(this->ID, "PROGRAM");
-
-    // Delete shaders
-    glDeleteShader(shader);
+void ComputeShader::dispatch(size_t threads, size_t localSize) const {
+    glDispatchCompute(static_cast<GLuint>((threads + localSize - 1) / localSize), 1, 1);
+    glMemoryBarrier(GL_SHADER_STORAGE_BARRIER_BIT | GL_VERTEX_ATTRIB_ARRAY_BARRIER_BIT);
 }

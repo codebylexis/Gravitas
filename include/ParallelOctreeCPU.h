@@ -1,63 +1,34 @@
-#include <iostream>
-#include <omp.h>
-
-#include "Octree.h"
-
 #ifndef PARALLELOCTREECPU_H
 #define PARALLELOCTREECPU_H
 
+#include "Octree.h"
 
-struct Task {
-    int root;
-    int totalParticles;
-    // Default Constructor
-    Task() : root(-1), totalParticles(0){}
-  
-    void reset() {
-        totalParticles = 0;
-    }
-};
-
-class ParallelOctreeCPU: public Octree {
+// Octree built by several threads. The tree is split into two tiers:
+//   * A shallow "father" tree, always fully subdivided. Each of its leaves is a task.
+//   * One subtree per task, containing the particles inside that leaf.
+// A subtree is built by a single thread, so inserting particles needs no locks. The
+// only shared state is the atomic counter that hands out nodes.
+class ParallelOctreeCPU : public Octree {
 public:
-    ParallelOctreeCPU(int n);
-    virtual ~ParallelOctreeCPU();
-    void insert(ParticleSystem *p);
-    int getMaxNodes() override;
-    void reset(ParticleSystem *p) override;
-    Task *tasks;
-    int totalTasks;
+    explicit ParallelOctreeCPU(int n);
+    void build(const ParticleSystem &particles) override;
 
-    int maxDepth;
-    int numThreads;
-    int maxNodesPerSubtree;
-    int maxParticlesPerTask;
+private:
+    int fatherDepth;         // levels below the root in the father tree
+    int totalTasks;          // leaves of the father tree: 8^fatherDepth
+    int firstTaskNode;       // the leaves are nodes [firstTaskNode, firstTaskNode + totalTasks)
 
-    int *nodeCounts;
-    int *subTreeParents;
-    int *parentCounts;
-    int *taskParticles;
+    std::vector<int> fatherParents;             // internal nodes of the father tree
+    std::vector<std::vector<int>> taskParents;  // internal nodes of each subtree
 
-    std::vector<omp_lock_t> nodeLocks;
+    // Particles grouped by task: task t owns taskParticles[taskOffsets[t] .. taskOffsets[t+1])
+    std::vector<int> particleTask;
+    std::vector<int> taskOffsets;
+    std::vector<int> taskParticles;
 
-    private:
-        void prune() override;
-        void propagate() override;
-        int getSubtree(int treeId);
-        void subdivide(int i, int firstChild, int root);
-        void resetArrays();
-        void countParticlesPerNode(int particleCount);
-        void copyActiveParticles(int particleCount);
-        void assignParticlesToNodes(int particleCount, ParticleSystem *p);
-        void classifyNodes(int firstNode);
-        void subdivideNodes(int &firstNode);
-        void prepareParticlesForNextIteration(int &particleCount);
-        void processParticlesForNextIteration(int particleCount, ParticleSystem *p);
-        void insert(glm::vec4 pos, glm::vec4 mass, int root) override;
-        void propagate(int subTree);
-        void prune(int subTree);
+    bool tryBuild(const ParticleSystem &particles);
+    void assignParticlesToTasks(const ParticleSystem &particles);
+    bool buildSubtrees(const ParticleSystem &particles);
 };
-
-
 
 #endif //PARALLELOCTREECPU_H

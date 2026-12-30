@@ -1,6 +1,10 @@
 #version 430 core
 
-#define BLOCK_SIZE 320
+// Tiled brute-force O(n^2) force calculation (NVIDIA GPU Gems 3, Ch. 31).
+// The work group loads one tile of particles at a time into shared memory, so global
+// memory is read once per work group instead of once per thread.
+
+#define BLOCK_SIZE 320 // must match the block size in Factory.cpp
 
 layout( local_size_x = BLOCK_SIZE, local_size_y =1, local_size_z = 1  ) in;
 
@@ -55,7 +59,7 @@ void main() {
 
         if (isValidIndex){
             for(uint j = 0; j < BLOCK_SIZE; j++){
-                if(index != j){
+                if(index != b + j){ // j is relative to the block, index is global
                     const vec3 vector_i_j = blockPositions[j] - particlePosition;
                     const float distance_i_j = pow(dot(vector_i_j, vector_i_j) + squaredSoftening, 1.5);
                     totalForce += ((G * blockMasses[j]) / distance_i_j) * vector_i_j;

@@ -1,64 +1,50 @@
-
 #include "Window.h"
-#include <iostream>
+#include <stdexcept>
 
-Window::Window(glm::vec2 window, const char * title): windowWidth(window.x), windowHeight(window.y), windowTitle(std::string(title).append(" ")){
-    this->initGlfw();
-    this->createWindow();
-    this->initGlad();
-    glEnable(GL_DEPTH_TEST);
+Window::Window(glm::ivec2 size, const std::string &title, bool needsComputeShaders) {
+    if (!glfwInit()) {
+        throw std::runtime_error("Failed to initialize GLFW");
+    }
+
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    window = glfwCreateWindow(size.x, size.y, title.c_str(), nullptr, nullptr);
+
+    if (window == nullptr && !needsComputeShaders) {
+        glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 1);
+        glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);  // required by macOS
+        window = glfwCreateWindow(size.x, size.y, title.c_str(), nullptr, nullptr);
+    }
+    if (window == nullptr) {
+        glfwTerminate();
+        throw std::runtime_error(needsComputeShaders
+            ? "The GPU solvers (-v 3, 4 and 7) need OpenGL 4.3, which is not available on this computer.\n"
+              "macOS only supports OpenGL 4.1. Use a CPU solver instead: -v 1, 2, 5 or 6."
+            : "Failed to create a window with OpenGL 4.1");
+    }
+
+    glfwMakeContextCurrent(window);
+    if (!gladLoadGLLoader(reinterpret_cast<GLADloadproc>(glfwGetProcAddress))) {
+        glfwTerminate();
+        throw std::runtime_error("Failed to load the OpenGL functions");
+    }
     glEnable(GL_PROGRAM_POINT_SIZE);
 }
 
-void Window::initGlfw(){
-    glfwInit();
-    // OpenGL 4.5
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 4);
-    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 5);
-    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
-    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
-#ifdef __APPLE__
-    glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GL_TRUE);
-#endif
+Window::~Window() {
+    glfwDestroyWindow(window);
+    glfwTerminate();
 }
 
-void Window::initGlad(){
-    // Load all OpenGL function pointers
-    if (!gladLoadGLLoader((GLADloadproc)glfwGetProcAddress))
-    {
-        std::cout << "Failed to initialize GLAD" << std::endl;
-        exit(-1);
-    }
+glm::ivec2 Window::getFramebufferSize() const {
+    glm::ivec2 size;
+    glfwGetFramebufferSize(window, &size.x, &size.y);
+    return size;
 }
 
-void Window::createWindow() {
-    this->window = glfwCreateWindow(this->windowWidth, this->windowHeight, this->windowTitle.c_str(), nullptr, nullptr);
-
-    if (this->window == nullptr)
-    {
-        std::cout << "Failed to create GLFW window" << std::endl;
-        glfwTerminate();
-        exit(-1);
-    }
-
-    // Tell GLFW to make the context of our window the main context on the current thread
-    glfwMakeContextCurrent(this->window);
-
-    // Tell GLFW to capture our mouse
-    glfwSetInputMode(this->window, GLFW_CURSOR, GLFW_CURSOR_NORMAL);
+float Window::getPixelScale() const {
+    int width, height;
+    glfwGetWindowSize(window, &width, &height);
+    return width > 0 ? static_cast<float>(getFramebufferSize().x) / static_cast<float>(width) : 1.f;
 }
-
-
-
-void Window::updateWindowSize(const int width, const int height) {
-    this->windowHeight = height;
-    this->windowWidth = width;
-    // The first two parameters of glViewport set the location of the lower left corner of the window.
-    glViewport(0, 0, width, height);
-}
-
-void Window::updateWindowTitle(const char *title) {
-    glfwSetWindowTitle(this->getWindow(), title);
-}
-
-Window::Window() = default;

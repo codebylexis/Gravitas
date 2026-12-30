@@ -1,108 +1,64 @@
-
-
 #ifndef N_BODY_PARTICLESYSTEM_H
 #define N_BODY_PARTICLESYSTEM_H
-#include <glm/glm.hpp>
-#include <vector>
-#include <ostream>
-#include <Particle.h>
-#include <ComputeShader.h>
-#include <memory>
-#include <OpenGLBuffer.h>
 
+#include <memory>
+#include <vector>
+#include <glm/glm.hpp>
+#include "ComputeShader.h"
+#include "OpenGLBuffer.h"
+#include "Particle.h"
+
+// State of all the particles, stored as a struct of arrays.
+//
+// Each attribute has its own contiguous array of vec4, which keeps the solvers' reads
+// sequential and can be copied to an OpenGL buffer without repacking.
+//
+// CPU solvers work on the host arrays, and upload() sends the result to the renderer.
+// GPU solvers work directly on the OpenGL buffers; after createBuffers() the host
+// arrays are no longer updated for them.
 class ParticleSystem {
 public:
-    ParticleSystem(const std::vector<Particle> &particles, const bool usesGPU);
-    ParticleSystem(ParticleSystem* other);
+    explicit ParticleSystem(const std::vector<Particle> &particles);
+    ~ParticleSystem();
+    ParticleSystem(const ParticleSystem &) = delete;
+    ParticleSystem &operator=(const ParticleSystem &) = delete;
 
-    void setMasses(glm::vec4* newMasses);
-    void setForces(glm::vec4* newForces);
-    void setPositions(glm::vec4* newPositions);
-    void setAccelerations(glm::vec4* newAccelerations);
-    void setVelocities(glm::vec4* newVelocities);
-    friend std::ostream& operator<<(std::ostream& os, const ParticleSystem& system);
+    // Creates the OpenGL buffers. Compute shader buffers are only created if usesGPU.
+    void createBuffers(bool usesGPU);
 
+    // Copies positions and velocities to the buffers used for drawing (CPU solvers)
+    void upload();
+
+    // Binds positions (attribute 0) and velocities (attribute 1) for drawing
+    void bindVertexArray() const;
+
+    // Reorders the particles along a Z-order curve. Requires the bounding box at binding 6.
     void gpuSort();
 
-
-    /**
-    * Updates a particle position
-    * Performs the leapfrog integration
-    * @param particleId
-    * @param deltaTime
-    */
-    void updateParticlePosition(unsigned int particleId, float deltaTime) {
-        float dtDividedBy2 = deltaTime * 0.5f;
-
-        // Compute velocity (i + 1/2)
-        this->velocities[particleId] += this->accelerations[particleId] * dtDividedBy2;
-
-        // Compute next position (i+1)
-        this->positions[particleId] += this->velocities[particleId] * deltaTime;
-
-        // Update acceleration (i+1)
-        // F = MA;
-        // A = F/M;  M is cancelled when calculating gravity force
-        this->accelerations[particleId] = this->forces[particleId];
-
-        // Compute next velocity (i+1)
-        this->velocities[particleId] += this->accelerations[particleId] * dtDividedBy2;
-
+    // Leapfrog step for one particle: kick the velocity, then drift the position.
+    // See ParticleSolver::nextKickStep() for why the two steps can differ.
+    void updateParticlePosition(size_t i, float kickStep, float driftStep) {
+        velocities[i] += forces[i] * kickStep;
+        positions[i] += velocities[i] * driftStep;
     }
 
-    unsigned int size()  {
-        return this->numParticles;
-    }
+    size_t size() const { return positions.size(); }
 
-    glm::vec4* getMasses() {
-        return this->masses;
-    }
+    const std::vector<glm::vec4> &getPositions() const { return positions; }
+    const std::vector<glm::vec4> &getVelocities() const { return velocities; }
+    const std::vector<glm::vec4> &getMasses() const { return masses; }  // only x is used
+    std::vector<glm::vec4> &getForces() { return forces; }              // force per unit mass
 
-    glm::vec4* getPositions() const{
-        return this->positions;
-    }
+private:
+    std::vector<glm::vec4> positions, velocities, masses, forces;
 
-    glm::vec4* getVelocities() const {
-        return this->velocities;
-    }
+    GLuint vertexArray = 0;
+    OpenGLBuffer positionsBuffer, velocitiesBuffer, massesBuffer, forcesBuffer;
 
-    glm::vec4* getAccelerations() const {
-        return this->accelerations;
-    }
-
-    glm::vec4* getForces() const {
-        return this->forces;
-    }
-
-   
-protected:
-    // OPENGL OWNS THE POINTERS
-    unsigned int numParticles;
-	unsigned int paddedNumParticles;
-    glm::vec4* positions;
-    glm::vec4* accelerations;
-    glm::vec4* velocities;
-    glm::vec4* masses;
-    glm::vec4* forces;
-
-	std::unique_ptr<Shader> mortonShader;
-    std::unique_ptr<Shader> rearrangeParticlesShader; 
-    std::unique_ptr<Shader> bitonicSortShader;
-
-    OpenGLBuffer mortonBuffer, positionsCopy, velocitiesCopy;
-    OpenGLBuffer positions_SSBO, velocities_SSBO, accelerations_SSBO, masses_SSBO, forces_SSBO, nodes_SSBO;
-
-    // Declare ParticleSimulation as a friend class
-    friend class ParticleSimulation;
-    
-    
-    void configureGpuBuffers();
-    void configureCpuBuffers();
-    void createBuffers(bool usesGPU);
-	void compileShaders();
-    unsigned int nextPowerOfTwo(unsigned int n);
-
+    // Morton sort (GPU solvers only)
+    unsigned int paddedNumParticles = 0;
+    OpenGLBuffer mortonBuffer, sortedPositions, sortedVelocities, sortedMasses;
+    std::unique_ptr<ComputeShader> mortonShader, bitonicSortShader, rearrangeShader;
 };
-
 
 #endif //N_BODY_PARTICLESYSTEM_H
