@@ -2,6 +2,7 @@
 #define N_BODY_FACTORY_H
 
 #include <memory>
+#include <optional>
 #include <string>
 #include "enums.h"
 #include "ParticleSolver.h"
@@ -10,14 +11,15 @@
 // Create the solver and the initializer selected on the command line.
 // New solvers and initializers are registered here and in enums.h.
 
-constexpr float DEFAULT_THETA = 0.5f;
-
 bool needsComputeShaders(Version version);
 
-// theta is the opening angle of the Barnes-Hut solvers. The GPU versions require a current
+// Opening angle used by a tree solver when none is given
+float defaultTheta(Version version);
+
+// theta is the opening angle of the solvers that use a tree. The GPU versions require a current
 // OpenGL 4.3 context.
 std::unique_ptr<ParticleSolver> createSolver(
-    Version version, float timeStep, float squaredSoftening, int numParticles, float theta = DEFAULT_THETA);
+    Version version, float timeStep, float squaredSoftening, int numParticles, std::optional<float> theta = std::nullopt);
 
 // filePath is only used by SYSTEM_FILE; seed makes the random initializers repeatable
 std::unique_ptr<ParticleSystemInitializer> createInitializer(

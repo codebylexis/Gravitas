@@ -5,7 +5,7 @@
     python3 tools/make_figures.py
 
 Close other programs first: the benchmark measures wall-clock time. Arguments select what to
-regenerate: benchmark, accuracy, screenshots, video. The WebGPU timings need Node and Chrome.
+regenerate: benchmark, accuracy, multipole, screenshots, video. The WebGPU timings need Node and Chrome.
 """
 
 import subprocess
@@ -50,11 +50,13 @@ def panels(images, titles, output):
 
 
 COUNTS = [1000, 2000, 5000, 10000, 20000, 50000, 100000]
+LARGE_COUNTS = COUNTS + [200000, 500000, 1000000]  # brute force would take minutes per step
 SERIES = [
     (1, "v1 brute force, one thread", "#257de0"),
     (2, "v2 brute force, all cores", "#f47230"),
     (5, "v5 Barnes-Hut, one thread", "#00b894"),
     (6, "v6 Barnes-Hut, all cores", "#f2a600"),
+    (8, "v8 fast multipole, all cores", "#8e4ec6"),
 ]
 
 
@@ -86,29 +88,34 @@ def benchmark():
     # activity doesn't distort a single solver
     times = {}
     for _ in range(3):
-        for n in COUNTS:
+        for n in LARGE_COUNTS:
             for version, *_ in SERIES:
+                if version <= 2 and n > COUNTS[-1]:
+                    continue
                 times[version, n] = min(times.get((version, n), 1e9), float(run("benchmark", version, n)))
 
     figure, axis = plt.subplots(figsize=(9, 5.2), facecolor=BACKGROUND)
     for version, name, color in SERIES:
-        values = [times[version, n] for n in COUNTS]
-        print(name, dict(zip(COUNTS, values)), flush=True)
-        line(axis, COUNTS, values, color, name)
-        axis.annotate(f"v{version}", (COUNTS[-1], values[-1]), xytext=(9, 0), textcoords="offset points",
+        counts = [n for n in LARGE_COUNTS if (version, n) in times]
+        values = [times[version, n] for n in counts]
+        print(name, dict(zip(counts, values)), flush=True)
+        line(axis, counts, values, color, name)
+        axis.annotate(f"v{version}", (counts[-1], values[-1]), xytext=(9, {6: 6, 8: -6}.get(version, 0)), textcoords="offset points",
                       va="center", color=INK, fontsize=11)
     axis.axhline(1000 / 60, color=MUTED, linewidth=1, linestyle=(0, (4, 4)))
     axis.text(1000, 1000 / 60 * 1.12, "60 FPS", color=MUTED, fontsize=9)
     axis.set(xscale="log", yscale="log")
-    axis.set_xticks([1000, 10000, 100000], ["1,000", "10,000", "100,000"])
+    axis.set_xticks([1000, 10000, 100000, 1000000], ["1,000", "10,000", "100,000", "1,000,000"])
     axis.set_yticks([0.1, 1, 10, 100, 1000], ["0.1", "1", "10", "100", "1,000"])
     style(axis, "Time per simulation step on an Apple M1 (lower is better)", "Particles", "Time per step (ms)")
     axis.legend(frameon=False, labelcolor=INK, fontsize=10)
     save(figure, "performance.png")
 
     figure, axis = plt.subplots(figsize=(9, 3.4), facecolor=BACKGROUND)
-    values = [times[1, COUNTS[-1]] / times[version, COUNTS[-1]] for version, *_ in SERIES]
-    axis.barh([name for _, name, _ in SERIES], values, color=[color for *_, color in SERIES], height=0.55)
+    # v8 only pays off with more particles than v1 can handle in a reasonable time
+    shown = [series for series in SERIES if series[0] != 8]
+    values = [times[1, COUNTS[-1]] / times[version, COUNTS[-1]] for version, *_ in shown]
+    axis.barh([name for _, name, _ in shown], values, color=[color for *_, color in shown], height=0.55)
     axis.invert_yaxis()
     for i, value in enumerate(values):
         label = f"{value:.0f}×" if value >= 10 or value == 1 else f"{value:.1f}×"
@@ -127,8 +134,8 @@ def benchmark():
 def accuracy():
     figure, (left, right) = plt.subplots(1, 2, figsize=(12, 4.8), facecolor=BACKGROUND)
     thetas = [0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 1.0]
-    for quadrupoles, name, color in [(0, "Mass only", "#f47230"), (1, "With quadrupoles", "#257de0")]:
-        rows = [tuple(map(float, run("accuracy", theta, quadrupoles).split())) for theta in thetas]
+    for method, name, color in [("mass", "Mass only", "#f47230"), ("quadrupoles", "With quadrupoles", "#257de0")]:
+        rows = [tuple(map(float, run("accuracy", method, theta, 20000).split())) for theta in thetas]
         print(name, dict(zip(thetas, rows)), flush=True)
         line(left, [time for time, _ in rows], [100 * error for _, error in rows], color, name)
         for theta, (time, error) in zip(thetas, rows):
@@ -147,6 +154,36 @@ def accuracy():
     style(right, "Energy change of a galaxy of 10,000 particles", "Step", "Change of the total energy (%)")
     right.legend(frameon=False, labelcolor=INK)
     save(figure, "accuracy.png")
+
+
+def multipole():
+    methods = [("quadrupoles", "v6 Barnes-Hut", "#f2a600", 0.5, [0.3, 0.4, 0.5, 0.6, 0.7, 0.8]),
+               ("multipole", "v8 fast multipole", "#8e4ec6", 0.4, [0.25, 0.3, 0.35, 0.4, 0.5, 0.6])]
+    counts = [10000, 20000, 50000, 100000, 200000, 500000, 1000000, 2000000]
+    figure, (left, right) = plt.subplots(1, 2, figsize=(12, 4.8), facecolor=BACKGROUND)
+    for method, name, color, default, thetas in methods:
+        rows = {n: tuple(map(float, run("accuracy", method, default, n).split())) for n in counts}
+        print(name, rows, flush=True)
+        line(left, counts, [1000 * rows[n][0] / n for n in counts], color, f"{name}, θ = {default}")
+        rows = [tuple(map(float, run("accuracy", method, theta, 200000).split())) for theta in thetas]
+        print(name, "200,000 particles", dict(zip(thetas, rows)), flush=True)
+        line(right, [time for time, _ in rows], [100 * error for _, error in rows], color, name)
+        for theta, (time, error) in zip(thetas, rows):
+            right.annotate(f"{theta:g}", (time, 100 * error), xytext=(6, 5), textcoords="offset points",
+                           color=MUTED, fontsize=9)
+    left.set(xscale="log", ylim=(0, None))
+    left.set_xticks([10000, 100000, 1000000], ["10,000", "100,000", "1,000,000"])
+    style(left, "Time per particle (flat means O(n))", "Particles", "Time per step and particle (µs)")
+    left.legend(frameon=False, labelcolor=INK)
+    right.set(xscale="log", yscale="log")
+    right.set_xticks([50, 100, 200, 400], ["50", "100", "200", "400"])
+    right.minorticks_off()
+    right.set_yticks([0.001, 0.01, 0.1], ["0.001%", "0.01%", "0.1%"])
+    style(right, "Force error against time for 200,000 particles", "Time to compute the forces (ms)", "Mean force error")
+    right.legend(frameon=False, labelcolor=INK)
+    save(figure, "multipole.png")
+    for version in (6, 8):
+        print(f"v{version} momentum drift", run("momentum", version).strip(), flush=True)
 
 
 def screenshots():
@@ -171,6 +208,6 @@ def video():
 
 if __name__ == "__main__":
     DOCS.mkdir(exist_ok=True)
-    tasks = {"benchmark": benchmark, "accuracy": accuracy, "screenshots": screenshots, "video": video}
+    tasks = {"benchmark": benchmark, "accuracy": accuracy, "multipole": multipole, "screenshots": screenshots, "video": video}
     for name in sys.argv[1:] or tasks:
         tasks[name]()

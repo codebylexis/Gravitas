@@ -2,7 +2,7 @@
 
 [![Tests](https://github.com/codebylexis/Gravitas/actions/workflows/tests.yml/badge.svg)](https://github.com/codebylexis/Gravitas/actions/workflows/tests.yml)
 
-A 3D gravity simulation of galaxies, built to explore CPU and GPU parallel programming. Eight solvers compute the same physics, from a brute-force loop to a tree built entirely on the GPU, and each one is tested against the exact answer.
+A 3D gravity simulation of galaxies, built to explore CPU and GPU parallel programming. Nine solvers compute the same physics, from a brute-force loop to a fast multipole method and a tree built entirely on the GPU, and each one is tested against the exact answer.
 
 ![Two galaxies of stars and dark matter pass through each other and throw out tidal tails](docs/collision.gif)
 
@@ -12,8 +12,9 @@ A 3D gravity simulation of galaxies, built to explore CPU and GPU parallel progr
 
 ## Highlights
 
-- **1,000,000 particles on a laptop GPU** in 177 ms per step, and 100,000 in 17 ms, with a WebGPU solver that sorts the particles and rebuilds its tree every step.
-- **72× faster than brute force** on the CPU with 100,000 particles, measured against a baseline that already uses SIMD.
+- **1,000,000 particles on a laptop GPU** in 180 ms per step, and 100,000 in 18 ms, with a WebGPU solver that sorts the particles and rebuilds its tree every step.
+- **73× faster than brute force** on the CPU with 100,000 particles, measured against a baseline that already uses SIMD.
+- **In progress: a fast multipole method** (v8), already 2.1× faster than v6 on a galaxy of a million particles, with a third of the error.
 - **0.02% mean force error** at the default settings on a galaxy, thanks to quadrupole moments.
 - **Galaxies in equilibrium**: a rotating disk and a bulge in a dark matter halo, which stay stable until something hits them.
 
@@ -37,16 +38,31 @@ To run the browser version locally: `python3 -m http.server -d web`, then open h
 
 ![Speedup of each CPU solver over v1 with 100,000 particles](docs/speedup.png)
 
-With 100,000 particles, one simulation step went from **3.6 seconds to 0.05 seconds** on the same laptop:
+With 100,000 particles, one simulation step went from **3.4 seconds to 0.05 seconds** on the same laptop:
 
 | Step | What changed | Time per step | Over the previous one | Over v1 |
 |------|--------------|---------------|-----------------------|---------|
-| v1 | Brute force on one thread, with SIMD | 3,570 ms | | 1× |
-| v2 | Same algorithm on all cores | 994 ms | 3.6× | 3.6× |
-| v5 | Better algorithm on one thread | 179 ms | 5.6× | 20× |
-| v6 | Better algorithm on all cores | 49 ms | 3.6× | **72×** |
+| v1 | Brute force on one thread, with SIMD | 3,383 ms | | 1× |
+| v2 | Same algorithm on all cores | 998 ms | 3.4× | 3.4× |
+| v5 | Better algorithm on one thread | 173 ms | 5.8× | 20× |
+| v6 | Better algorithm on all cores | 46 ms | 3.7× | **73×** |
 
-A better algorithm on a single thread (v5) beats brute force on every core (v2), and combining both ideas (v6) multiplies the gains. The advantage of Barnes-Hut grows with the number of particles; below roughly 13,000, v2 is still faster than v5.
+A better algorithm on a single thread (v5) beats brute force on every core (v2), and combining both ideas (v6) multiplies the gains. The advantage of Barnes-Hut grows with the number of particles; below roughly 12,000, v2 is still faster than v5.
+
+### In progress: v8, for even larger systems
+
+Barnes-Hut still does more work per particle as the system grows. The fast multipole method (v8) doesn't. It works and passes the same tests as the other solvers, but it is still being tuned: the goal is to make it faster than v6 on small systems too.
+
+![Left: time per particle against the number of particles; v6 rises and v8 falls. Right: force error against time; v8 is faster at every error](docs/multipole.png)
+
+| Particles in a galaxy | v6 | v8 | Speedup | Mean error, v6 → v8 |
+|---|---|---|---|---|
+| 10,000 | 5.4 ms | 7.5 ms | 0.7× | 0.016% → 0.027% |
+| 100,000 | 78 ms | 59 ms | 1.3× | 0.019% → 0.009% |
+| 1,000,000 | 1,021 ms | 493 ms | **2.1×** | 0.022% → 0.007% |
+| 2,000,000 | 2,213 ms | 918 ms | **2.4×** | 0.024% → 0.006% |
+
+At the same error of 0.02%, v8 is 2.8× faster with 200,000 particles. The labels in the right chart are values of θ. Below about 40,000 particles v6 is still faster, so it remains the default.
 
 ## Solvers
 
@@ -59,6 +75,7 @@ A better algorithm on a single thread (v5) beats brute force on every core (v2),
 | 5 | Barnes-Hut | CPU, one thread | O(n log n) | yes |
 | 6 | Barnes-Hut | CPU, all cores (OpenMP) | O(n log n) | yes |
 | 7 | Barnes-Hut, octree | GPU | O(n log n) | no |
+| 8 | Fast multipole method (in progress) | CPU, all cores (OpenMP) | O(n) | yes |
 | [web](web/) | Barnes-Hut, linear BVH | GPU, WebGPU | O(n log n) | yes |
 
 v3, v4 and v7 use OpenGL compute shaders, which need OpenGL 4.3. macOS stops at OpenGL 4.1, so they don't run there. The WebGPU solver runs in a browser on every system, including macOS.
@@ -70,6 +87,8 @@ v3, v4 and v7 use OpenGL compute shaders, which need OpenGL 4.3. macOS stops at 
 - **v5 and v6** sort the particles in Morton order, so that every tree node is a contiguous range of memory. Groups of up to 128 neighbouring particles share one walk of the tree, and SIMD instructions evaluate the result. Distant nodes use their quadrupole moment, not just their mass.
 - **v7** builds an octree with compute shaders, in the eight phases below.
 - **WebGPU** sorts with a GPU radix sort and builds a linear bounding volume hierarchy ([Karras, 2012](https://research.nvidia.com/publication/2012-06_maximizing-parallelism-construction-bvhs-octrees-and-k-d-trees)). It uses about 2 nodes per particle, where v7 reserves 20.
+
+**Fast multipole (v8, in progress)** also treats the *targets* as groups. The pull of one distant cell on another is computed once, as a Taylor series with 56 terms that every particle in the cell shares. It follows [Dehnen (2002)](https://arxiv.org/abs/astro-ph/0202512). Because both cells of a pair use the same approximation, action equals reaction and momentum is conserved. The [write-up](docs/WRITEUP.md#let-cells-act-on-cells) derives it.
 
 **Integration** is leapfrog in every solver: velocities are kept half a step ahead of positions, which keeps orbits stable over long runs. Plummer softening (`-s`) avoids infinite forces when particles get very close.
 
@@ -90,24 +109,25 @@ Every phase is a compute shader; particle data never returns to the CPU.
 
 ## Performance
 
-![Time per step against the number of particles, for the four CPU solvers](docs/performance.png)
+![Time per step against the number of particles, for the five CPU solvers](docs/performance.png)
 
-| Particles | v1 | v2 | v5 | v6 | v6 speedup over v1 |
-|---|---|---|---|---|---|
-| 1,000 | 0.36 ms | 0.15 ms | 0.56 ms | 0.40 ms | 0.9× |
-| 10,000 | 36.9 ms | 9.9 ms | 12.3 ms | 3.8 ms | **9.8×** |
-| 20,000 | 145 ms | 38.5 ms | 25.1 ms | 7.1 ms | **20×** |
-| 100,000 | 3,570 ms | 994 ms | 179 ms | 49.4 ms | **72×** |
+| Particles | v1 | v2 | v5 | v6 | v8 | v6 speedup over v1 |
+|---|---|---|---|---|---|---|
+| 1,000 | 0.32 ms | 0.15 ms | 0.51 ms | 0.42 ms | 0.50 ms | 0.8× |
+| 10,000 | 36.0 ms | 9.9 ms | 11.7 ms | 3.8 ms | 5.0 ms | **9.5×** |
+| 20,000 | 140 ms | 40.8 ms | 23.6 ms | 7.3 ms | 13.6 ms | **19×** |
+| 100,000 | 3,383 ms | 998 ms | 173 ms | 46.4 ms | 53.6 ms | **73×** |
+| 1,000,000 | | | 2,145 ms | 584 ms | 520 ms | |
 
-Fastest of three rounds on an Apple M1 (8 cores) in Low Power Mode, with a solid ball of particles (`-i 5`), θ = 0.5 and no rendering.
+Fastest of three rounds on an Apple M1 (8 cores), with a solid ball of particles (`-i 5`), the default θ and no rendering. On this even shape v8 needs more particles to overtake v6 than on a galaxy, about 200,000, but its mean error is also about three times smaller.
 
 The WebGPU solver, on the GPU of the same laptop:
 
 | Particles | Time per step |
 |---|---|
-| 10,000 | 5.9 ms |
-| 100,000 | 17.1 ms |
-| 1,000,000 | 177 ms |
+| 10,000 | 3.9 ms |
+| 100,000 | 17.6 ms |
+| 1,000,000 | 180 ms |
 
 These two tables can't be compared directly: the WebGPU solver was timed on a galaxy with θ = 0.8, where its mean force error is about 0.6%. v3, v4 and v7 have no timings because macOS can't run them. On a computer with OpenGL 4.3, build with `-DGRAVITAS_BUILD_TOOLS=ON` and run `./build/figures benchmark 7 100000`.
 
@@ -115,7 +135,7 @@ These two tables can't be compared directly: the WebGPU solver was timed on a ga
 
 ![Left: force error against time for several values of theta, with and without quadrupoles. Right: change of the total energy over 3,000 steps](docs/accuracy.png)
 
-**Quadrupole moments pay off.** They make a step slower at the same θ, but allow a larger θ for the same error: 0.1% takes about 9.9 ms with masses only and about 6 ms with quadrupoles (20,000 particles).
+**Quadrupole moments pay off.** They make a step slower at the same θ, but allow a larger θ for the same error: 0.1% takes about 10 ms with masses only and about 6 ms with quadrupoles (20,000 particles).
 
 The test suite compares every solver with an exact sum over all pairs, for all the initial shapes plus dense clusters and coincident particles:
 
@@ -123,10 +143,13 @@ The test suite compares every solver with an exact sum over all pairs, for all t
 |---------|------------------|-----------------------|
 | Brute force (v1–v4) | < 0.001% | < 0.1% |
 | Barnes-Hut, CPU (v5, v6), θ = 0.5 | up to 0.08%, depending on the shape | 0.7% |
+| Fast multipole (v8), θ = 0.4 | up to 0.03% | 1.1% |
 | Barnes-Hut, OpenGL (v7), θ = 0.5 | up to 3.2% | 7.5% |
 | Barnes-Hut, WebGPU, θ = 0.8 | up to 1.0% on galaxies | 4.2% |
 
-It also checks that orbits stay closed, that a collapsing sphere keeps its energy (v6 drifts by 0.03% in 1,000 steps), and that galaxies start in equilibrium (2K/|W| between 0.98 and 1.02 for eight seeds, where 1 is perfect) and keep their size.
+It also checks that orbits stay closed, that a collapsing sphere keeps its energy (in 1,000 steps, v6 drifts by 0.03% and v8 by 0.002%), and that galaxies start in equilibrium (2K/|W| between 0.98 and 1.02 for eight seeds, where 1 is perfect) and keep their size.
+
+For v8 it also checks that the error falls with distance as fast as the theory predicts, and that all the forces add up to zero. During 1,000 steps of a galaxy collision, the total momentum changes by 1 part in 100 million with v8 and by 1 part in 70,000 with v6.
 
 ```bash
 ctest --test-dir build --output-on-failure   # native solvers
@@ -149,12 +172,12 @@ CMake downloads GLFW, glad and GLM on the first build. With Visual Studio, build
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `-v` | Solver, 1–7 | 6 |
+| `-v` | Solver, 1–8 | 6 |
 | `-n` | Number of particles | 20000 |
 | `-i` | Initial shape, 1–7 | 2 |
 | `-t` | Time step | 0.001 |
 | `-s` | Squared Plummer softening | 0.0025 for galaxies, 0.0935 for the rest |
-| `-theta` | Barnes-Hut opening angle. Smaller is more accurate and slower | 0.5 |
+| `-theta` | Opening angle of the tree solvers. Smaller is more accurate and slower | 0.5, or 0.4 for v8 |
 | `-seed` | Random seed, to repeat a run | random |
 | `-f` | Load the particles from a file | |
 | `-h` | Show the help | |
@@ -202,6 +225,8 @@ flowchart TD
     Init -->|generates| System
     Init -->|galaxies| Galaxy[Galaxy<br/>equilibrium model]
     Solver -->|v5, v6| Octree
+    Solver -->|v8| FastMultipole
+    FastMultipole --> Octree
     Solver -->|v7| OctreeGPU[ParallelOctreeGPU]
 ```
 

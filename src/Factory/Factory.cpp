@@ -6,6 +6,7 @@
 #include "ParticleSolverBHutGPU.h"
 #include "ParticleSolverCPUParallel.h"
 #include "ParticleSolverCPUSequential.h"
+#include "ParticleSolverFastMultipole.h"
 #include "ParticleSolverGPU.h"
 
 #include "ParticleSystemBall.h"
@@ -21,7 +22,12 @@ bool needsComputeShaders(Version version) {
     return version == PP_GPU_PARALLEL || version == PP_GPU_OPTIMIZED || version == BARNES_HUT_GPU_PARALLEL;
 }
 
-std::unique_ptr<ParticleSolver> createSolver(Version version, float dt, float softening, int n, float theta) {
+float defaultTheta(Version version) {
+    return version == FAST_MULTIPOLE_CPU ? 0.4f : 0.5f;
+}
+
+std::unique_ptr<ParticleSolver> createSolver(Version version, float dt, float softening, int n, std::optional<float> chosenTheta) {
+    const float theta = chosenTheta.value_or(defaultTheta(version));
     switch (version) {
         case PP_CPU_SEQUENTIAL:
             return std::make_unique<ParticleSolverCPUSequential>(dt, softening);
@@ -37,6 +43,8 @@ std::unique_ptr<ParticleSolver> createSolver(Version version, float dt, float so
             return std::make_unique<ParticleSolverBHutCPUParallel>(dt, softening, theta);
         case BARNES_HUT_GPU_PARALLEL:
             return std::make_unique<ParticleSolverBHutGPU>(dt, softening, n, theta);
+        case FAST_MULTIPOLE_CPU:
+            return std::make_unique<ParticleSolverFastMultipole>(dt, softening, theta);
     }
     throw std::invalid_argument("Unknown solver version");
 }

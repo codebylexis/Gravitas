@@ -6,13 +6,16 @@
 #include <limits>
 
 namespace {
-    // Particles per leaf and per group. Larger values shorten the tree walks but add direct
-    // interactions; these were the fastest on an Apple M1.
-    constexpr int kLeafSize = 16;
+    // Particles that share one tree walk. Larger groups need fewer walks but add direct
+    // interactions; this was the fastest on an Apple M1.
     constexpr int kGroupSize = 128;
 
     // Nodes with fewer particles are never approximated: summing them directly is cheaper
     constexpr int kMinApproximated = 4;
+
+    // Cells this many levels above the typical one count as sparse. Each level is a factor of
+    // two in size, and of eight in volume.
+    constexpr int kSparseLevels = 1;
 
     // Three coordinates of 21 bits fill a 64-bit code
     constexpr int kMaxDepth = 21;
@@ -120,8 +123,9 @@ struct Octree::InteractionLists {
     }
 };
 
-Octree::Octree(float theta, int threads, bool quadrupoles)
-    : theta(theta), threads(threads), quadrupoles(quadrupoles) {}
+Octree::Octree(float theta, int threads, bool quadrupoles, int leafSize, int sparseLeafSize)
+    : theta(theta), threads(threads), quadrupoles(quadrupoles),
+      leafSize(leafSize), sparseLeafSize(sparseLeafSize) {}
 
 void Octree::build(ParticleSystem &particles) {
     sortParticles(particles);
@@ -168,6 +172,24 @@ void Octree::sortParticles(ParticleSystem &particles) {
 }
 
 /**
+ * Depth of the smallest cell that holds more than leafSize particles around a typical particle:
+ * the median over a sample. Particles that share a cell share the start of their code.
+ */
+int Octree::findTypicalDepth() const {
+    const size_t n = codes.size(), span = static_cast<size_t>(leafSize);
+    if (n <= span) return 0;
+    std::vector<int> depths;
+    const size_t step = std::max<size_t>((n - span) / 1000, 1);
+    for (size_t i = 0; i < n - span; i += step) {
+        int depth = 0;
+        while (depth < kMaxDepth && (codes[i] ^ codes[i + span]) >> 3 * (kMaxDepth - 1 - depth) == 0) depth++;
+        depths.push_back(depth);
+    }
+    std::nth_element(depths.begin(), depths.begin() + depths.size() / 2, depths.end());
+    return depths[depths.size() / 2];
+}
+
+/**
  * Creates the nodes one level at a time. Each level first counts the children of its nodes,
  * then a running sum tells every node where to write them.
  */
@@ -177,14 +199,17 @@ void Octree::splitNodes() {
     nodes[0].end = static_cast<int>(codes.size());
     levels.assign({0, 1});
 
+    const int sparseDepth = findTypicalDepth() - kSparseLevels;
+
     std::vector<int> firstChild;
     for (int depth = 0; depth < kMaxDepth; depth++) {
         const int levelStart = levels[depth], levelEnd = levels[depth + 1], count = levelEnd - levelStart;
         const int shift = 3 * (kMaxDepth - 1 - depth);
+        const int maxLeafSize = depth < sparseDepth ? sparseLeafSize : leafSize;
 
         // Calls action(begin, end) for each octant of the node that contains particles
         const auto forEachOctant = [&](const Node &node, const auto &action) {
-            if (node.size() <= kLeafSize) return;
+            if (node.size() <= maxLeafSize) return;
             for (int begin = node.begin; begin < node.end;) {
                 const uint64_t octant = codes[begin] >> shift;
                 const auto last = std::upper_bound(codes.begin() + begin, codes.begin() + node.end, octant,

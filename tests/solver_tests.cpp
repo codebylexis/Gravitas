@@ -1,6 +1,6 @@
 // Checks every solver against the brute-force reference and against known physics.
 //
-// Usage: solver_tests forces|orbit|energy|galaxy|files|gpu
+// Usage: solver_tests forces|orbit|energy|galaxy|multipole|files|gpu
 // The gpu suite needs OpenGL 4.3 and is skipped (exit code 77) without it. Set
 // GRAVITAS_OSMESA=1 to run it on Mesa's software renderer, which needs no display.
 
@@ -13,6 +13,7 @@
 #include <string>
 #include "Diagnostics.h"
 #include "Factory.h"
+#include "FastMultipole.h"
 #include "Galaxy.h"
 #include "Window.h"
 
@@ -110,12 +111,11 @@ namespace {
     void checkAllForces(const std::vector<Version> &versions) {
         const char *names[] = {"", "cube", "galaxy", "lagrange", "sphere", "ball", "cube surface", "collision"};
         for (const Version version : versions) {
-            const bool barnesHut = version >= BARNES_HUT_CPU_SEQ;
-            // Barnes-Hut is an approximation. With theta = 0.5 the CPU solvers, which use
-            // quadrupoles, stay below 0.2% on average. v7 only uses the total mass of a node.
-            const bool quadrupoles = barnesHut && version != BARNES_HUT_GPU_PARALLEL;
-            const double mean = quadrupoles ? 0.002 : barnesHut ? 0.04 : 1e-5;
-            const double worst = quadrupoles ? 0.03 : barnesHut ? 0.15 : 1e-3;
+            const bool tree = version >= BARNES_HUT_CPU_SEQ;
+            // The tree solvers are approximations. With their default theta, the CPU solvers stay below 0.2% on average. v7 only uses the total mass of a node.
+            const bool precise = tree && version != BARNES_HUT_GPU_PARALLEL;
+            const double mean = precise ? 0.002 : tree ? 0.04 : 1e-5;
+            const double worst = precise ? 0.03 : tree ? 0.15 : 1e-3;
 
             for (int type = CUBE; type <= COLLISION; type++) {
                 const auto initializer = createInitializer(static_cast<InitializationType>(type), 3000, 7);
@@ -150,7 +150,7 @@ namespace {
 
     // A cold sphere collapses, which is hard on the integrator and on the approximation
     void checkEnergy() {
-        for (const Version version : {PP_CPU_PARALLEL, BARNES_HUT_CPU_PARALLEL}) {
+        for (const Version version : {PP_CPU_PARALLEL, BARNES_HUT_CPU_PARALLEL, FAST_MULTIPOLE_CPU}) {
             const auto system = createInitializer(SPHERE, 5000, 1)->generateParticles(WORLD);
             const auto solver = createSolver(version, 0.001f, SOFTENING, 5000);
             const double initial = measureEnergy(*system, SOFTENING, 0.f).total();
@@ -188,6 +188,72 @@ namespace {
         const float after = diskRadius(*system);
         std::snprintf(text, sizeof(text), "disk keeps its size for 1500 steps: half of the stars within %.3f, then %.3f", before, after);
         check(std::abs(after / before - 1.f) < 0.1f, text);
+    }
+
+    // Net force divided by the sum of the forces. It is zero if action equals reaction.
+    double netForce(const State &s) {
+        glm::dvec3 net(0.0);
+        double total = 0.0;
+        for (size_t i = 0; i < s.forces.size(); i++) {
+            const glm::dvec3 force = glm::dvec3(s.forces[i]) * static_cast<double>(s.masses[i].x);
+            net += force;
+            total += glm::length(force);
+        }
+        return glm::length(net) / total;
+    }
+
+    // Mean error of the pull between two clusters, relative to that pull. The clusters are far
+    // enough apart to interact as two cells, and everything inside them is summed exactly.
+    double clusterError(float distance) {
+        std::mt19937 rng(5);
+        std::uniform_real_distribution<float> unit(-0.5f, 0.5f);
+        std::vector<Particle> particles;
+        for (int i = 0; i < 128; i++) {
+            const glm::vec3 center = i % 2 == 0 ? glm::vec3(0.f) : distance * glm::vec3(0.48f, 0.6f, 0.64f);
+            particles.push_back({center + glm::vec3(unit(rng), unit(rng), unit(rng)), glm::vec3(0.f), 1.f + unit(rng)});
+        }
+        ParticleSystem system(particles);
+        FastMultipole(0.99f, 1).computeForces(system, SOFTENING);
+        double sum = 0.0;
+        for (size_t i = 0; i < system.size(); i++) {
+            glm::dvec3 error(system.getForces()[i]);
+            for (size_t j = 0; j < system.size(); j++) {
+                const glm::dvec3 offset = glm::dvec3(system.getPositions()[j]) - glm::dvec3(system.getPositions()[i]);
+                error -= offset * static_cast<double>(system.getMasses()[j].x)
+                    / std::pow(glm::dot(offset, offset) + static_cast<double>(SOFTENING), 1.5);
+            }
+            sum += glm::length(error);
+        }
+        return sum / static_cast<double>(system.size()) / (64.0 / (distance * distance));
+    }
+
+    void checkMultipole() {
+        char text[200];
+
+        // A series of order p leaves an error proportional to 1 / distance^p. One wrong term
+        // would leave a larger one that falls more slowly.
+        const double near = clusterError(4.f), far = clusterError(8.f);
+        const double order = std::log2(near / far);
+        std::snprintf(text, sizeof(text), "error between two clusters: %.1e, at twice the distance %.1e (order %.1f)", near, far, order);
+        check(order > FastMultipole::ORDER - 0.5 && near < 1e-2, text);
+
+        const auto galaxy = toParticles(*createInitializer(GALAXY, 20000, 1)->generateParticles(WORLD));
+        const double multipole = netForce(simulate(FAST_MULTIPOLE_CPU, galaxy, 1, 0.f, GALAXY_SQUARED_SOFTENING));
+        const double barnesHut = netForce(simulate(BARNES_HUT_CPU_PARALLEL, galaxy, 1, 0.f, GALAXY_SQUARED_SOFTENING));
+        std::snprintf(text, sizeof(text), "action equals reaction: net force %.1e (v6: %.1e)", multipole, barnesHut);
+        check(multipole < 1e-7, text);
+
+        ParticleSystem system(galaxy);
+        FastMultipole(0.f, 4).computeForces(system, GALAXY_SQUARED_SOFTENING);
+        Bodies bodies;
+        bodies.load(system);
+        double worst = 0.0;
+        for (size_t i = 0; i < system.size(); i += 20) {
+            const glm::vec3 exact = gravity(bodies, glm::vec3(system.getPositions()[i]), GALAXY_SQUARED_SOFTENING);
+            worst = std::max<double>(worst, glm::length(glm::vec3(system.getForces()[i]) - exact) / glm::length(exact));
+        }
+        std::snprintf(text, sizeof(text), "theta = 0 gives the exact sum: worst error %.4f%%", 100.0 * worst);
+        check(worst < 1e-3, text);
     }
 
     void checkFiles() {
@@ -238,16 +304,18 @@ namespace {
 
 int main(int argc, char *argv[]) {
     const std::string suite = argc > 1 ? argv[1] : "";
-    const std::vector<Version> cpu = {PP_CPU_SEQUENTIAL, PP_CPU_PARALLEL, BARNES_HUT_CPU_SEQ, BARNES_HUT_CPU_PARALLEL};
+    const std::vector<Version> cpu = {PP_CPU_SEQUENTIAL, PP_CPU_PARALLEL, BARNES_HUT_CPU_SEQ, BARNES_HUT_CPU_PARALLEL,
+                                      FAST_MULTIPOLE_CPU};
 
     if (suite == "forces") checkAllForces(cpu);
     else if (suite == "orbit") for (const Version version : cpu) checkOrbit(version);
     else if (suite == "energy") checkEnergy();
     else if (suite == "galaxy") checkGalaxy();
+    else if (suite == "multipole") checkMultipole();
     else if (suite == "files") checkFiles();
     else if (suite == "gpu") return runGpuSuite();
     else {
-        std::puts("Usage: solver_tests forces|orbit|energy|galaxy|files|gpu");
+        std::puts("Usage: solver_tests forces|orbit|energy|galaxy|multipole|files|gpu");
         return 2;
     }
     return failures == 0 ? 0 : 1;

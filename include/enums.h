@@ -21,7 +21,8 @@ enum Version {
     PP_GPU_OPTIMIZED = 4,    // O(n^2) tiled GPU (shared-memory, GPU Gems 3 ch. 31)
     BARNES_HUT_CPU_SEQ = 5,  // O(n log n) Barnes-Hut, single CPU thread
     BARNES_HUT_CPU_PARALLEL = 6, // O(n log n) Barnes-Hut, OpenMP multi-thread
-    BARNES_HUT_GPU_PARALLEL = 7  // O(n log n) Barnes-Hut, fully on GPU
+    BARNES_HUT_GPU_PARALLEL = 7, // O(n log n) Barnes-Hut, fully on GPU
+    FAST_MULTIPOLE_CPU = 8       // O(n) fast multipole method, OpenMP multi-thread
 };
 
 #endif //N_BODY_ENUMS_H

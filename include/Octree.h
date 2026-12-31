@@ -16,17 +16,6 @@
 // collect everything that acts on it, and the resulting lists are evaluated with SIMD.
 class Octree {
 public:
-    // theta is the opening angle; zero gives the exact sum. threads limits the parallelism.
-    // Without quadrupoles, distant nodes are plain point masses: faster, but less accurate.
-    Octree(float theta, int threads, bool quadrupoles = true);
-
-    // Rebuilds the tree. The particles are reordered.
-    void build(ParticleSystem &particles);
-
-    // Writes the acceleration of every particle. Requires a tree built from its current state.
-    void computeForces(ParticleSystem &particles, float squaredSoftening) const;
-
-private:
     struct Node {
         glm::vec3 centerOfMass;
         float mass;
@@ -40,13 +29,34 @@ private:
         int size() const { return end - begin; }
         bool isLeaf() const { return childCount == 0; }
     };
+
+    // theta is the opening angle; zero gives the exact sum. threads limits the parallelism.
+    // Without quadrupoles, distant nodes are plain point masses: faster, but less accurate.
+    // Nodes are split until they have at most leafSize particles, or at most sparseLeafSize if
+    // they are much larger than the cells that most particles are in.
+    Octree(float theta, int threads, bool quadrupoles = true, int leafSize = 16, int sparseLeafSize = 16);
+
+    // Rebuilds the tree. The particles are reordered.
+    void build(ParticleSystem &particles);
+
+    // Writes the acceleration of every particle. Requires a tree built from its current state.
+    void computeForces(ParticleSystem &particles, float squaredSoftening) const;
+
+    // Breadth-first, so the children of a node always come after it
+    const std::vector<Node> &getNodes() const { return nodes; }
+    // First node of each level, plus the end
+    const std::vector<int> &getLevels() const { return levels; }
+    const Bodies &getBodies() const { return bodies; }
+
+private:
     struct InteractionLists;
 
     float theta;
     int threads;
     bool quadrupoles;
+    int leafSize, sparseLeafSize;
     std::vector<Node> nodes;         // breadth-first, so each level is contiguous
-    std::vector<int> levels;         // first node of each level, plus the end
+    std::vector<int> levels;
     std::vector<int> groups;         // nodes whose particles share one tree walk
     Bodies bodies;
 
@@ -54,6 +64,7 @@ private:
     std::vector<int> order, orderBuffer;
 
     void sortParticles(ParticleSystem &particles);
+    int findTypicalDepth() const;
     void splitNodes();
     void computeMoments(Node &node) const;
     void findGroups();

@@ -15,7 +15,7 @@ public:
     size_t getNumParticles() const { return numParticles; }
     float getTimeStep() const { return timeStep; }
     float getSquaredSoftening() const { return squaredSoftening; }
-    float getTheta() const { return theta; }
+    std::optional<float> getTheta() const { return theta; }
     unsigned int getSeed() const { return seed; }
     const std::string &getFilePath() const { return filePath; }
 
@@ -25,7 +25,7 @@ private:
     size_t numParticles = 20000;
     float timeStep = 0.001f;
     float squaredSoftening = 0.f;  // replaced by the default for the initial configuration
-    float theta = DEFAULT_THETA;
+    std::optional<float> theta;
     unsigned int seed;  // random unless -seed is given
     std::string filePath;
 };

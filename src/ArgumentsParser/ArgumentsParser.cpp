@@ -15,6 +15,7 @@ namespace {
                        5  Barnes-Hut, CPU sequential
                        6  Barnes-Hut, CPU parallel
                        7  Barnes-Hut, GPU
+                       8  Fast multipole method, CPU parallel (in progress)
   -n N               Number of particles (default 20000)
   -i, -init N        Initial configuration (default 2)
                        1  Cube            4  Sphere surface
@@ -24,8 +25,8 @@ namespace {
   -t, -time-step X   Time step (default 0.001)
   -s, -softening X   Squared Plummer softening (default 0.0025 for the
                      galaxies, 0.0935 for everything else)
-  -theta X           Opening angle of the Barnes-Hut solvers (default 0.5).
-                     Smaller is more accurate and slower
+  -theta X           Opening angle of solvers 5 to 8 (default 0.5, or 0.4
+                     for solver 8). Smaller is more accurate and slower
   -seed N            Random seed, to repeat a previous run (default: random)
   -f, -file PATH     Load the particles from a file (overrides -n and -i)
   -h, -help          Show this help
@@ -72,7 +73,7 @@ ArgumentsParser::ArgumentsParser(int argc, char *argv[]) : seed(std::random_devi
         };
 
         if (option == "-v" || option == "-version") {
-            version = static_cast<Version>(parseInteger(option, next(), PP_CPU_SEQUENTIAL, BARNES_HUT_GPU_PARALLEL));
+            version = static_cast<Version>(parseInteger(option, next(), PP_CPU_SEQUENTIAL, FAST_MULTIPOLE_CPU));
         } else if (option == "-n") {
             numParticles = static_cast<size_t>(parseInteger(option, next(), 1, 100e6));
         } else if (option == "-i" || option == "-init") {

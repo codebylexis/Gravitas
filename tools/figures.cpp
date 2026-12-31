@@ -3,7 +3,9 @@
 //   figures render VERSION INIT N SEED STEPS TIMESTEP ZOOM OUTPUT.ppm   save a frame
 //                 ZOOM is in scroll wheel steps; negative values move the camera away
 //   figures movie INIT N SEED STEPS_PER_FRAME FRAMES TIMESTEP ZOOM    write PPM frames to stdout
-//   figures accuracy THETA QUADRUPOLES(0|1)     print milliseconds and mean force error of the octree
+//   figures accuracy METHOD THETA N              print milliseconds and mean force error; METHOD is
+//                 mass or quadrupoles (Barnes-Hut), or multipole
+//   figures momentum VERSION                     print the momentum drift of a galaxy collision
 //   figures energy THETA                         print the energy drift of a galaxy over time
 //   figures benchmark VERSION N                                    print milliseconds per step
 
@@ -17,6 +19,7 @@
 #include <string>
 #include "Diagnostics.h"
 #include "Factory.h"
+#include "FastMultipole.h"
 #include "Galaxy.h"
 #include "Octree.h"
 #include "ParticleSimulation.h"
@@ -129,27 +132,64 @@ namespace {
         std::cout << times[times.size() / 2] << "\n";
     }
 
-    // Force error and cost of the octree alone, for a galaxy of 20,000 particles
+    // Force error and cost of a method alone, for a galaxy. The fastest run is kept.
     void accuracy(char **args) {
-        const auto particles = createInitializer(GALAXY, 20000, 1)->generateParticles(WORLD);
-        Octree octree(std::strtof(args[0], nullptr), omp_get_max_threads(), std::atoi(args[1]) != 0);
-        double fastest = 1e9;
-        for (int i = 0; i < 40; i++) {
+        const std::string method = args[0];
+        const float theta = std::strtof(args[1], nullptr);
+        const int n = std::atoi(args[2]), threads = omp_get_max_threads();
+        const auto particles = createInitializer(GALAXY, n, 1)->generateParticles(WORLD);
+        Octree octree(theta, threads, method == "quadrupoles");
+        FastMultipole multipole(theta, threads);
+
+        double fastest = 1e9, total = 0.0;
+        for (int i = 0; i < 5 || total < 700.0; i++) {
             const auto start = std::chrono::steady_clock::now();
-            octree.build(*particles);
-            octree.computeForces(*particles, GALAXY_SQUARED_SOFTENING);
-            fastest = std::min(fastest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+            if (method == "multipole") {
+                multipole.computeForces(*particles, GALAXY_SQUARED_SOFTENING);
+            } else {
+                octree.build(*particles);
+                octree.computeForces(*particles, GALAXY_SQUARED_SOFTENING);
+            }
+            const double time = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+            fastest = std::min(fastest, time);
+            total += time;
         }
+
+        // The exact sum is slow, so large systems are sampled
         Bodies bodies;
         bodies.load(*particles);
+        const int samples = std::min(n, 20000);
         double sum = 0.0;
-        const int n = static_cast<int>(particles->size());
         #pragma omp parallel for reduction(+: sum)
-        for (int i = 0; i < n; i++) {
+        for (int s = 0; s < samples; s++) {
+            const auto i = static_cast<size_t>(static_cast<long long>(s) * n / samples);
             const glm::vec3 exact = gravity(bodies, glm::vec3(particles->getPositions()[i]), GALAXY_SQUARED_SOFTENING);
             sum += glm::length(glm::vec3(particles->getForces()[i]) - exact) / glm::length(exact);
         }
-        std::cout << fastest << " " << sum / n << "\n";
+        std::cout << fastest << " " << sum / samples << "\n";
+    }
+
+    // Change of the total momentum during a galaxy collision, relative to the sum of |m v|
+    void momentum(char **args) {
+        const auto version = static_cast<Version>(std::atoi(args[0]));
+        constexpr int n = 20000, steps = 1000;
+        const auto particles = createInitializer(COLLISION, n, 1)->generateParticles(WORLD);
+        const auto solver = createSolver(version, 0.0035f, GALAXY_SQUARED_SOFTENING, n);
+        double scale = 0.0;
+        const auto measure = [&] {
+            glm::dvec3 sum(0.0);
+            scale = 0.0;
+            for (size_t i = 0; i < particles->size(); i++) {
+                const glm::dvec3 p = glm::dvec3(particles->getVelocities()[i]) * static_cast<double>(particles->getMasses()[i].x);
+                sum += p;
+                scale += glm::length(p);
+            }
+            return sum;
+        };
+        const glm::dvec3 before = measure();
+        for (int i = 0; i < steps; i++) solver->updateParticlePositions(particles.get());
+        const glm::dvec3 after = measure();
+        std::cout << glm::length(after - before) / scale << "\n";
     }
 
     void energy(char **args) {
@@ -173,7 +213,8 @@ int main(int argc, char *argv[]) {
     try {
         if (command == "render" && argc == 10) render(argv + 2);
         else if (command == "movie" && argc == 9) movie(argv + 2);
-        else if (command == "accuracy" && argc == 4) accuracy(argv + 2);
+        else if (command == "accuracy" && argc == 5) accuracy(argv + 2);
+        else if (command == "momentum" && argc == 3) momentum(argv + 2);
         else if (command == "energy" && argc == 3) energy(argv + 2);
         else if (command == "benchmark" && argc == 4) benchmark(argv + 2);
         else {

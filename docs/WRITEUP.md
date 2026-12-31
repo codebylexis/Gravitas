@@ -2,13 +2,13 @@
 
 Every particle in a galaxy pulls on every other one. For 100,000 particles that is 10 billion pairs per step. This is the story of getting that down from seconds to milliseconds, without giving up on the physics being right.
 
-All timings are from an Apple M1 laptop in Low Power Mode.
+All timings are from an Apple M1 laptop.
 
 ## Start with an honest baseline
 
 It is easy to report a large speedup over slow code. The first brute-force loop skipped the particle itself with an `if`, which kept the compiler from using SIMD instructions. With softened gravity, the pull of a particle on itself is exactly zero, so the check isn't needed. Removing it and storing each coordinate in its own array made the baseline about 4× faster.
 
-Every speedup here is measured against that version. It takes 3,570 ms per step with 100,000 particles.
+Every speedup here is measured against that version. It takes 3,383 ms per step with 100,000 particles.
 
 ## Let the sort build the tree
 
@@ -18,7 +18,7 @@ The current version sorts first. A Morton code interleaves the bits of a particl
 
 That order helps again when computing the forces. Groups of up to 128 neighbouring particles see almost the same tree, so it is walked once per group. The walk produces a list of bodies, and SIMD instructions run through it for each particle.
 
-With 100,000 particles this takes 179 ms on one thread and 49 ms on all cores: **72× faster than the baseline**.
+With 100,000 particles this takes 173 ms on one thread and 46 ms on all cores: **73× faster than the baseline**.
 
 ## Accuracy is part of performance
 
@@ -29,6 +29,35 @@ Any tree code can be made faster by approximating more, so speed means little wi
 Replacing a branch by its total mass ignores its shape. Quadrupole moments add the next term: how the mass is spread around its center. At θ = 0.5 this reduces the mean error on a galaxy from 0.1% to 0.017%. Each step costs more, but a larger θ then reaches the same error in less time.
 
 Energy is an independent check, because nothing in the code forces it to stay constant. Over 3,000 steps of a stable galaxy, the total energy changes by at most 0.005% with θ = 0.5 and 0.02% with θ = 1. With exact forces the change is 0.0004%, which is what the integrator itself contributes.
+
+## Let cells act on cells
+
+Barnes-Hut groups the sources, but every group of targets still walks the tree on its own. Two neighbours in the outskirts of a galaxy feel almost the same pull from its center, and that pull is computed again and again. The fast multipole method (v8) computes it once for a whole cell. This solver works, but I am still tuning it.
+
+The potential of a unit mass is g(r) = 1/√(r² + ε²). Take a target x in a cell with center a, and a source y in a cell with center b. Write R = a − b for the large distance between the centers, and d = x − a and s = y − b for the small offsets inside the cells. Then x − y = R + d − s, and the Taylor series around R is
+
+> g(R + d − s) = Σₙ Σₘ (dⁿ / n!) · ((−s)ᵐ / m!) · Dⁿ⁺ᵐ g(R)
+
+where n and m run over triples of exponents. The point is that **d and s ended up in separate factors**. The sum over the sources doesn't depend on the target, so it is done once. That gives three stages:
+
+1. **Up the tree.** Each cell gets its moments, Mₘ = Σ mass · sᵐ / m!. Parents combine the moments of their children.
+2. **Across.** For each pair of distant cells, moments times derivatives of g give the coefficients of a series in d, which is added to the target cell.
+3. **Down the tree.** Each cell passes its series on to its children, and each leaf evaluates it at its particles. Cells that are too close are summed directly.
+
+Each cell interacts with a roughly constant number of others, however large the system is, so the total is O(n). The series is cut off at degree 5, which leaves 56 terms.
+
+![Time per particle against the number of particles, and force error against time](multipole.png)
+
+With a million particles in a galaxy, v8 takes 493 ms per step and v6 takes 1,021 ms, and the mean error is three times smaller. With 10,000, v6 is faster: there are too few particles to share each series.
+
+**Newton's third law comes for free.** Swapping the two cells flips the sign of R, and with it every term of the force between them. Both sides make the same error, so it cancels in the total momentum. During 1,000 steps of a collision, momentum changes by 1 part in 100 million. With Barnes-Hut it is 1 part in 70,000.
+
+**The average hid a problem.** The mean error looked excellent from the start, but a few particles were off by several percent. They were stragglers far outside the galaxy, sharing huge cells in which a single series can't be accurate. Two changes fixed it:
+
+- Unusually large cells are split until each particle is alone.
+- Heavy cells have to be farther away than light ones before they are approximated, as Dehnen (2002) proposes. A straggler gets most of its pull from one heavy cell, so that is the interaction that has to be right.
+
+I first tuned this on one random galaxy, and it passed. The same test built with another compiler drew a different galaxy, and failed. Over 40 galaxies of 3,000 particles, the final settings keep the worst particle below 2.1%.
 
 ## Galaxies that don't fall apart
 
@@ -62,17 +91,20 @@ Each step runs these phases on the GPU:
 
 **The surprise was where the time went.** Sorting and building the tree took under 5 ms for 100,000 particles; the walk took about 70. Summing nodes of up to 8 particles directly shortened it. Sharing one walk between neighbours, which helps so much on the CPU, only won when the error had to be very small. For an interactive simulation, individual walks at θ = 0.8 were clearly faster, with a mean error of about 0.6%.
 
-The result is 17 ms per step for 100,000 particles and **177 ms for a million**.
+The result is 18 ms per step for 100,000 particles and **180 ms for a million**.
 
 ## What I would do next
 
 - Run the OpenGL solvers on a physical GPU. So far they have only been verified on a software renderer.
 - Add quadrupole moments to the WebGPU solver.
+- Make the fast multipole method faster than Barnes-Hut on small systems too.
+- Bring it to the GPU, where cells acting on cells are as independent as particles are.
 - Give particles individual time steps. The dense centers need short ones, and everything else is held back by them.
 
 ## References
 
 - J. Barnes and P. Hut, "A hierarchical O(N log N) force-calculation algorithm", *Nature*, 1986
+- W. Dehnen, "[A hierarchical O(N) force calculation algorithm](https://arxiv.org/abs/astro-ph/0202512)", *Journal of Computational Physics*, 2002
 - L. Hernquist, "N-body realizations of compound galaxies", *Astrophysical Journal Supplement*, 1993
 - T. Karras, "Maximizing parallelism in the construction of BVHs, octrees, and k-d trees", *High Performance Graphics*, 2012
 - A. Prokopenko and D. Lebrun-Grandié, "Revising Apetrei's bounding volume hierarchy construction algorithm to allow stackless traversal", 2024
