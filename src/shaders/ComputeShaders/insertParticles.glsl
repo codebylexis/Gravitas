@@ -144,7 +144,9 @@ void insert(vec3 pos, float mass, int root, int taskId){
 
     // Too close to separate, or no nodes left: keep both as a single body
     nodes[i].mass = mass + otherMass;
-    nodes[i].centerOfMass = (pos * mass + otherPos * otherMass) / (mass + otherMass);
+    // The offset form is exact for identical positions; a weighted average can round away from
+    // them, and then the particles attract themselves
+    nodes[i].centerOfMass = otherPos + (pos - otherPos) * (mass / (mass + otherMass));
 }
 
 // Accumulates mass and center of mass bottom-up inside the subtree

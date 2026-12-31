@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gravitas</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  body, select, button { font: 14px/1.4 system-ui, sans-serif; color: #e8e8ee; }
+  canvas { display: block; width: 100vw; height: 100vh; cursor: grab; touch-action: none; }
+  canvas:active { cursor: grabbing; }
+  #panel { position: fixed; left: 16px; bottom: 16px; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; max-width: calc(100vw - 32px); }
+  select, button { background: #16161dcc; border: 1px solid #44444f; border-radius: 6px; padding: 6px 10px; }
+  :focus-visible { outline: 2px solid #8ab4ff; outline-offset: 2px; }
+  #status { color: #a9a9b8; font-variant-numeric: tabular-nums; }
+  #message { position: fixed; inset: 0; display: grid; place-content: center; padding: 32px; text-align: center; }
+  #message[hidden] { display: none; }
+  a { color: #8ab4ff; }
+</style>
+</head>
+<body>
+<canvas id="canvas" aria-label="Gravity simulation. Drag to rotate, scroll to zoom."></canvas>
+<div id="panel">
+  <select id="scene" aria-label="Scene">
+    <option value="collision">Colliding galaxies</option>
+    <option value="galaxy">Single galaxy</option>
+  </select>
+  <select id="count" aria-label="Number of particles">
+    <option value="20000">20,000 particles</option>
+    <option value="50000">50,000 particles</option>
+    <option value="100000" selected>100,000 particles</option>
+    <option value="250000">250,000 particles</option>
+    <option value="1000000">1,000,000 particles</option>
+  </select>
+  <button id="pause">Pause</button>
+  <button id="restart">Restart</button>
+  <span id="status" role="status"></span>
+</div>
+<div id="message">Loading…</div>
+<script type="module" src="main.js"></script>
+</body>
+</html>

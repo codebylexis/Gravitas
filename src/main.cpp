@@ -32,10 +32,10 @@ int main(int argc, char *argv[]) {
                   << ", seed " << args.getSeed() << "\nPress Space to start. Run with -h to see all options.\n";
 
         auto solver = createSolver(args.getVersion(), args.getTimeStep(), args.getSquaredSoftening(),
-                                   static_cast<int>(particles->size()));
+                                   static_cast<int>(particles->size()), args.getTheta());
 
         ParticleSimulation simulation(std::move(particles), std::move(solver), worldDimensions,
-                                      window.getFramebufferSize(), window.getPixelScale());
+                                      window.getFramebufferSize());
         RenderLoop renderLoop(window);
         const WindowInputManager inputManager(window, renderLoop, simulation);
         renderLoop.run(simulation);

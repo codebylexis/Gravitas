@@ -24,6 +24,7 @@ public:
     void setIsDragging(bool dragging);
     void setPreviousMousePos(glm::vec2 prevPos);
     glm::vec3 getPosition() const;
+    float getFieldOfView() const { return glm::radians(fov); }
 
 private:
     // Internal helper to update the camera position from spherical coordinates.

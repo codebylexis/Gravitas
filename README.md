@@ -1,10 +1,21 @@
 # Gravitas
 
-A 3D N-body gravitational simulation built to explore CPU and GPU parallel programming. Particles attract each other through Newtonian gravity, computed by seven interchangeable solvers that range from brute-force O(n²) to Barnes-Hut O(n log n). An OpenGL renderer draws them in real time with a bloom effect.
+[![Tests](https://github.com/codebylexis/Gravitas/actions/workflows/tests.yml/badge.svg)](https://github.com/codebylexis/Gravitas/actions/workflows/tests.yml)
 
-![A disk of 20,000 particles collapsing into filaments and clusters](docs/galaxy.png)
+A 3D gravity simulation of galaxies, built to explore CPU and GPU parallel programming. Eight solvers compute the same physics, from a brute-force loop to a tree built entirely on the GPU, and each one is tested against the exact answer.
 
-*20,000 particles after 120 steps with the parallel Barnes-Hut solver. Color shows speed: blue is slow, orange is faster, yellow is fastest.*
+![Two galaxies of stars and dark matter pass through each other and throw out tidal tails](docs/collision.gif)
+
+*Two disk galaxies collide: 100,000 particles, half of them invisible dark matter. The bridges and tails are not scripted; they come out of the gravity. [Full quality video](docs/collision.mp4)*
+
+**[Try it in your browser](https://codebylexis.github.io/Gravitas/)** (needs WebGPU: a current Chrome, Edge or Safari) · **[How it works](docs/WRITEUP.md)**
+
+## Highlights
+
+- **1,000,000 particles on a laptop GPU** in 177 ms per step, and 100,000 in 17 ms, with a WebGPU solver that sorts the particles and rebuilds its tree every step.
+- **72× faster than brute force** on the CPU with 100,000 particles, measured against a baseline that already uses SIMD.
+- **0.02% mean force error** at the default settings on a galaxy, thanks to quadrupole moments.
+- **Galaxies in equilibrium**: a rotating disk and a bulge in a dark matter halo, which stay stable until something hits them.
 
 ## Quick start
 
@@ -13,29 +24,29 @@ On macOS, first run `brew install cmake libomp`. See [Requirements](#requirement
 ```bash
 cmake -S . -B build
 cmake --build build --parallel
-./build/N-body -v 6 -n 20000 -t 0.004 -seed 1
+./build/N-body -i 7 -n 50000 -t 0.0035 -seed 1
 ```
 
-**Press Space to start**: the simulation opens paused. This command runs the simulation shown in these images.
+**Press Space to start**: the simulation opens paused. Scroll out to see both galaxies.
 
-![The same disk at steps 0, 50, 120 and 200](docs/evolution.png)
+To run the browser version locally: `python3 -m http.server -d web`, then open http://localhost:8000.
+
+![The collision at steps 0, 330, 600 and 1000](docs/evolution.png)
 
 ## Each CPU version is faster than the last
 
 ![Speedup of each CPU solver over v1 with 100,000 particles](docs/speedup.png)
 
-With 100,000 particles, one simulation step went from **13.2 seconds to 0.14 seconds** on the same laptop:
+With 100,000 particles, one simulation step went from **3.6 seconds to 0.05 seconds** on the same laptop:
 
 | Step | What changed | Time per step | Over the previous one | Over v1 |
 |------|--------------|---------------|-----------------------|---------|
-| v1 | Brute force on one thread | 13,244 ms | | 1× |
-| v2 | Same algorithm on all cores | 3,421 ms | 3.9× | 3.9× |
-| v5 | Better algorithm on one thread | 1,064 ms | 3.2× | 12× |
-| v6 | Better algorithm on all cores | 139 ms | 7.7× | **95×** |
+| v1 | Brute force on one thread, with SIMD | 3,570 ms | | 1× |
+| v2 | Same algorithm on all cores | 994 ms | 3.6× | 3.6× |
+| v5 | Better algorithm on one thread | 179 ms | 5.6× | 20× |
+| v6 | Better algorithm on all cores | 49 ms | 3.6× | **72×** |
 
-A better algorithm on a single thread (v5) beats brute force on every core (v2), and combining both ideas (v6) multiplies the gains. The advantage of Barnes-Hut grows with the number of particles; below roughly 15,000, v2 is still faster than v5.
-
-v3, v4 and v7 move the same algorithms to the GPU. They are not timed here because macOS cannot run them. To measure them on a computer with OpenGL 4.3, build with `-DGRAVITAS_BUILD_TOOLS=ON` and run `./build/figures benchmark 7 100000`, which prints the milliseconds per step.
+A better algorithm on a single thread (v5) beats brute force on every core (v2), and combining both ideas (v6) multiplies the gains. The advantage of Barnes-Hut grows with the number of particles; below roughly 13,000, v2 is still faster than v5.
 
 ## Solvers
 
@@ -47,15 +58,20 @@ v3, v4 and v7 move the same algorithms to the GPU. They are not timed here becau
 | 4 | Brute force, tiled | GPU, shared memory | O(n²) | no |
 | 5 | Barnes-Hut | CPU, one thread | O(n log n) | yes |
 | 6 | Barnes-Hut | CPU, all cores (OpenMP) | O(n log n) | yes |
-| 7 | Barnes-Hut | GPU | O(n log n) | no |
+| 7 | Barnes-Hut, octree | GPU | O(n log n) | no |
+| [web](web/) | Barnes-Hut, linear BVH | GPU, WebGPU | O(n log n) | yes |
 
-The GPU solvers use compute shaders, which need OpenGL 4.3. macOS stops at OpenGL 4.1, so only the CPU solvers run there.
+v3, v4 and v7 use OpenGL compute shaders, which need OpenGL 4.3. macOS stops at OpenGL 4.1, so they don't run there. The WebGPU solver runs in a browser on every system, including macOS.
 
 **Brute force** adds up the pull of every other particle. v4 follows [GPU Gems 3, chapter 31](https://developer.nvidia.com/gpugems/gpugems3/part-v-physics-simulation/chapter-31-fast-n-body-simulation-cuda): each work group loads tiles of 320 particles into shared memory, so global memory is read once per group instead of once per thread.
 
-**Barnes-Hut** rebuilds an octree every step and treats distant groups of particles as a single body. A node of size `s` at distance `d` is approximated when `s/d < θ`, with θ = 0.5. The tree walk is stackless: each node stores the index of the `next` node to visit.
+**Barnes-Hut** rebuilds a tree every step and treats distant groups of particles as a single body. A node of size `s` at distance `d` is approximated when `s/d < θ`, with θ = 0.5 by default.
 
-**Integration** is leapfrog in all seven solvers: velocities are kept half a step ahead of positions, which keeps orbits stable over long runs. Plummer softening (`-s`) avoids infinite forces when particles get very close.
+- **v5 and v6** sort the particles in Morton order, so that every tree node is a contiguous range of memory. Groups of up to 128 neighbouring particles share one walk of the tree, and SIMD instructions evaluate the result. Distant nodes use their quadrupole moment, not just their mass.
+- **v7** builds an octree with compute shaders, in the eight phases below.
+- **WebGPU** sorts with a GPU radix sort and builds a linear bounding volume hierarchy ([Karras, 2012](https://research.nvidia.com/publication/2012-06_maximizing-parallelism-construction-bvhs-octrees-and-k-d-trees)). It uses about 2 nodes per particle, where v7 reserves 20.
+
+**Integration** is leapfrog in every solver: velocities are kept half a step ahead of positions, which keeps orbits stable over long runs. Plummer softening (`-s`) avoids infinite forces when particles get very close.
 
 ### GPU Barnes-Hut pipeline (v7)
 
@@ -70,7 +86,7 @@ Every phase is a compute shader; particle data never returns to the CPU.
 7. **Pruning** — empty nodes are unlinked from the traversal
 8. **Forces and integration** — one thread per particle walks the tree, then moves the particle
 
-[BarnesHutExplained.md](BarnesHutExplained.md) covers each phase in detail.
+[BarnesHutExplained.md](BarnesHutExplained.md) covers each phase in detail. The [write-up](docs/WRITEUP.md) explains the CPU and WebGPU versions.
 
 ## Performance
 
@@ -78,31 +94,46 @@ Every phase is a compute shader; particle data never returns to the CPU.
 
 | Particles | v1 | v2 | v5 | v6 | v6 speedup over v1 |
 |---|---|---|---|---|---|
-| 1,000 | 1.3 ms | 0.4 ms | 1.6 ms | 0.6 ms | **2.0×** |
-| 10,000 | 129 ms | 33.2 ms | 40.8 ms | 8.1 ms | **16×** |
-| 20,000 | 521 ms | 130 ms | 98.9 ms | 18.2 ms | **29×** |
-| 100,000 | 13,244 ms | 3,421 ms | 1,064 ms | 139 ms | **95×** |
+| 1,000 | 0.36 ms | 0.15 ms | 0.56 ms | 0.40 ms | 0.9× |
+| 10,000 | 36.9 ms | 9.9 ms | 12.3 ms | 3.8 ms | **9.8×** |
+| 20,000 | 145 ms | 38.5 ms | 25.1 ms | 7.1 ms | **20×** |
+| 100,000 | 3,570 ms | 994 ms | 179 ms | 49.4 ms | **72×** |
 
-Measured on an Apple M1 (8 cores) with a solid ball of particles (`-i 5`), without rendering.
+Fastest of three rounds on an Apple M1 (8 cores) in Low Power Mode, with a solid ball of particles (`-i 5`), θ = 0.5 and no rendering.
+
+The WebGPU solver, on the GPU of the same laptop:
+
+| Particles | Time per step |
+|---|---|
+| 10,000 | 5.9 ms |
+| 100,000 | 17.1 ms |
+| 1,000,000 | 177 ms |
+
+These two tables can't be compared directly: the WebGPU solver was timed on a galaxy with θ = 0.8, where its mean force error is about 0.6%. v3, v4 and v7 have no timings because macOS can't run them. On a computer with OpenGL 4.3, build with `-DGRAVITAS_BUILD_TOOLS=ON` and run `./build/figures benchmark 7 100000`.
 
 ## Accuracy
+
+![Left: force error against time for several values of theta, with and without quadrupoles. Right: change of the total energy over 3,000 steps](docs/accuracy.png)
+
+**Quadrupole moments pay off.** They make a step slower at the same θ, but allow a larger θ for the same error: 0.1% takes about 9.9 ms with masses only and about 6 ms with quadrupoles (20,000 particles).
 
 The test suite compares every solver with an exact sum over all pairs, for all the initial shapes plus dense clusters and coincident particles:
 
 | Solvers | Mean force error | Worst single particle |
 |---------|------------------|-----------------------|
 | Brute force (v1–v4) | < 0.001% | < 0.1% |
-| Barnes-Hut (v5–v7), θ = 0.5 | up to 3.2%, depending on the shape | 7.5% |
+| Barnes-Hut, CPU (v5, v6), θ = 0.5 | up to 0.08%, depending on the shape | 0.7% |
+| Barnes-Hut, OpenGL (v7), θ = 0.5 | up to 3.2% | 7.5% |
+| Barnes-Hut, WebGPU, θ = 0.8 | up to 1.0% on galaxies | 4.2% |
 
-A two-body circular orbit keeps its separation and energy within 0.1% after 5,000 steps (about 11 revolutions) in every solver.
-
-Run the tests with:
+It also checks that orbits stay closed, that a collapsing sphere keeps its energy (v6 drifts by 0.03% in 1,000 steps), and that galaxies start in equilibrium (2K/|W| between 0.98 and 1.02 for eight seeds, where 1 is perfect) and keep their size.
 
 ```bash
-ctest --test-dir build --output-on-failure
+ctest --test-dir build --output-on-failure   # native solvers
+node web/test/run.mjs                        # WebGPU solver, in headless Chrome
 ```
 
-The `gpu` test is skipped on computers without OpenGL 4.3. The GPU solvers have been verified on Mesa's software renderer (OpenGL 4.5), not on a physical GPU.
+The `gpu` test is skipped on computers without OpenGL 4.3. The WebGPU solver has been tested on an Apple M1 GPU. The OpenGL solvers (v3, v4 and v7) have been verified on Mesa's software renderer, not on a physical GPU.
 
 ## Requirements
 
@@ -118,11 +149,12 @@ CMake downloads GLFW, glad and GLM on the first build. With Visual Studio, build
 
 | Option | Description | Default |
 |--------|-------------|---------|
-| `-v` | Solver, 1–7 | 1 |
-| `-n` | Number of particles | 100 |
-| `-i` | Initial shape, 1–6 | 2 |
+| `-v` | Solver, 1–7 | 6 |
+| `-n` | Number of particles | 20000 |
+| `-i` | Initial shape, 1–7 | 2 |
 | `-t` | Time step | 0.001 |
-| `-s` | Squared Plummer softening | 0.0935 |
+| `-s` | Squared Plummer softening | 0.0025 for galaxies, 0.0935 for the rest |
+| `-theta` | Barnes-Hut opening angle. Smaller is more accurate and slower | 0.5 |
 | `-seed` | Random seed, to repeat a run | random |
 | `-f` | Load the particles from a file | |
 | `-h` | Show the help | |
@@ -130,13 +162,16 @@ CMake downloads GLFW, glad and GLM on the first build. With Visual Studio, build
 | `-i` | Shape |
 |------|-------|
 | 1 | Cube |
-| 2 | Galaxy disk. The seed picks a wide disk or a compact one with a random structure |
+| 2 | Disk galaxy in equilibrium, with a bulge and a dark matter halo |
 | 3 | Three bodies orbiting on an equilateral triangle (ignores `-n`) |
 | 4 | Sphere surface. The seed decides whether it expands, collapses or spins |
 | 5 | Solid ball, which collapses |
 | 6 | Cube surface |
+| 7 | Two of those galaxies on a collision course. The seed sets their tilt |
 
-![Four of the initial shapes](docs/shapes.png)
+![A single galaxy after 300 steps, -i 2](docs/galaxy.png)
+
+![Four of the other shapes](docs/shapes.png)
 
 ## Controls
 
@@ -147,7 +182,7 @@ CMake downloads GLFW, glad and GLM on the first build. With Visual Studio, build
 | Scroll | Zoom |
 | B | Toggle bloom |
 | I / D | Increase / decrease bloom intensity |
-| Q | Toggle drawing closer particles larger (1,000 particles or more) |
+| Q | Toggle drawing closer particles larger |
 | Esc | Quit |
 
 ## Program structure
@@ -165,12 +200,14 @@ flowchart TD
     Sim --> System[ParticleSystem<br/>positions, velocities, masses]
     Sim --> Drawer[ParticleDrawer<br/>Camera and Bloom]
     Init -->|generates| System
-    Solver -->|v5| Octree
-    Solver -->|v6| OctreeCPU[ParallelOctreeCPU]
+    Init -->|galaxies| Galaxy[Galaxy<br/>equilibrium model]
+    Solver -->|v5, v6| Octree
     Solver -->|v7| OctreeGPU[ParallelOctreeGPU]
 ```
 
 CPU solvers work on arrays in host memory, which are uploaded for drawing after each step. GPU solvers update the same OpenGL buffers the renderer reads.
+
+The browser version in `web/` is separate and has no dependencies or build step: `simulation.js` runs the solver, `renderer.js` draws, and `galaxy.js` creates the galaxies.
 
 To add a solver or a shape, implement `ParticleSolver` or `ParticleSystemInitializer` and register it in `enums.h` and `Factory.cpp`.
 
@@ -189,3 +226,7 @@ Mass: 0.625
 ```
 
 `Mass` must be the last field of each particle. The ID and acceleration are optional and ignored. The camera looks at (2.5, 2.5, 2.5), the center of the 5×5×5 region where the built-in shapes start.
+
+## License
+
+[MIT](LICENSE)

@@ -32,6 +32,10 @@ public:
     // Binds positions (attribute 0) and velocities (attribute 1) for drawing
     void bindVertexArray() const;
 
+    // Rearranges the particles so that the one at order[i] moves to i (CPU solvers).
+    // The forces are not moved, because they are recomputed right after.
+    void reorder(const std::vector<int> &order, int threads);
+
     // Reorders the particles along a Z-order curve. Requires the bounding box at binding 6.
     void gpuSort();
 
@@ -50,7 +54,9 @@ public:
     std::vector<glm::vec4> &getForces() { return forces; }              // force per unit mass
 
 private:
+    // positions.w holds the ParticleKind. It travels with the particle when they are sorted.
     std::vector<glm::vec4> positions, velocities, masses, forces;
+    std::vector<glm::vec4> reordered;  // scratch space of reorder()
 
     GLuint vertexArray = 0;
     OpenGLBuffer positionsBuffer, velocitiesBuffer, massesBuffer, forcesBuffer;

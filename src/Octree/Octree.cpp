@@ -1,226 +1,334 @@
-// Sequential Barnes-Hut octree implementation.
-// See Octree.h for a description of the overall algorithm.
+// Barnes-Hut octree of the CPU solvers. See Octree.h for the overall design.
 
 #include "Octree.h"
-#include "Gravity.h"
+#include <algorithm>
+#include <array>
 #include <limits>
-#include <stdexcept>
 
 namespace {
-    // theta^2, where theta = 0.5 is the Barnes-Hut opening angle
-    constexpr float kSquaredTheta = 0.25f;
+    // Particles per leaf and per group. Larger values shorten the tree walks but add direct
+    // interactions; these were the fastest on an Apple M1.
+    constexpr int kLeafSize = 16;
+    constexpr int kGroupSize = 128;
 
-    // Particles closer than 1e-3 are merged into one leaf instead of being separated
-    constexpr float kMergeSquaredDistance = 1e-6f;
+    // Nodes with fewer particles are never approximated: summing them directly is cheaper
+    constexpr int kMinApproximated = 4;
 
-    // Splits allowed while separating one pair of particles. Far from the origin float
-    // precision can run out before the pair separates; this stops the descent.
-    constexpr int kMaxSplitsPerInsert = 32;
-}
+    // Three coordinates of 21 bits fill a 64-bit code
+    constexpr int kMaxDepth = 21;
 
-Octree::Octree(int n) : nodes(static_cast<size_t>(n) * 4 + 1024) {}
-
-void Octree::build(const ParticleSystem &particles) {
-    while (!tryBuild(particles)) {
-        grow();
-    }
-}
-
-bool Octree::tryBuild(const ParticleSystem &particles) {
-    glm::vec3 minB(std::numeric_limits<float>::max());
-    glm::vec3 maxB(std::numeric_limits<float>::lowest());
-    for (size_t i = 0; i < particles.size(); i++) {
-        const glm::vec3 pos(particles.getPositions()[i]);
-        minB = glm::min(minB, pos);
-        maxB = glm::max(maxB, pos);
+    // Inserts two zero bits before each of the lowest 21 bits
+    uint64_t spreadBits(uint64_t v) {
+        v = (v | v << 32) & 0x001f00000000ffffull;
+        v = (v | v << 16) & 0x001f0000ff0000ffull;
+        v = (v | v << 8) & 0x100f00f00f00f00full;
+        v = (v | v << 4) & 0x10c30c30c30c30c3ull;
+        return (v | v << 2) & 0x1249249249249249ull;
     }
 
-    reset(minB, maxB);
-    parents.clear();
+    // Stable radix sort of the codes, moving the values along with them
+    void radixSort(std::vector<uint64_t> &codes, std::vector<int> &values,
+                   std::vector<uint64_t> &codesBuffer, std::vector<int> &valuesBuffer, int threads) {
+        constexpr int bits = 11, buckets = 1 << bits;
+        const size_t n = codes.size();
+        // Small inputs are not worth splitting
+        const int blocks = n < 4096 ? 1 : threads;
+        const auto blockStart = [&](int block) { return n * block / blocks; };
+        std::vector<std::array<int, buckets>> offsets(blocks);
 
-    for (size_t i = 0; i < particles.size(); i++) {
-        if (!insert(particles.getPositions()[i], particles.getMasses()[i].x, 0, parents)) {
-            return false;
-        }
-    }
-
-    propagate(parents);
-    prune(parents);
-    return true;
-}
-
-void Octree::reset(const glm::vec3 &minB, const glm::vec3 &maxB) {
-    nodes[0].reset(minB, maxB, -1);
-    nodeCount = 1;
-}
-
-void Octree::grow() {
-    if (nodes.size() > static_cast<size_t>(std::numeric_limits<int>::max()) / 4) {
-        throw std::runtime_error("The octree needs more nodes than can be indexed");
-    }
-    nodes.resize(nodes.size() * 2);
-}
-
-/**
- * Returns the child of node i whose octant contains pos.
- * The octant is a 3-bit index: bit0=x, bit1=y, bit2=z, where a set bit means the
- * coordinate is in the lower half.
- */
-int Octree::getChildContaining(const glm::vec3 &pos, int i) const {
-    const glm::vec3 center = nodes[i].getCenter();
-    const int octant = (pos.x < center.x) | (pos.y < center.y) << 1 | (pos.z < center.z) << 2;
-    return nodes[i].firstChild + octant;
-}
-
-/**
- * Splits node i into 8 empty leaves. Siblings are chained through `next`, and the
- * last one continues to wherever the parent would have gone.
- */
-bool Octree::subdivide(int i, std::vector<int> &parents) {
-    const int firstChild = nodeCount.fetch_add(8, std::memory_order_relaxed);
-    if (static_cast<size_t>(firstChild) + 8 > nodes.size()) {
-        return false;
-    }
-
-    Node &node = nodes[i];
-    node.firstChild = firstChild;
-    parents.push_back(i);
-
-    const glm::vec3 low = node.minBoundary;
-    const glm::vec3 mid = node.getCenter();
-    const glm::vec3 high = node.getMaxBoundary();
-
-    for (int j = 0; j < 8; j++) {
-        const glm::bvec3 lowerHalf(j & 1, j & 2, j & 4);
-        const int next = j < 7 ? firstChild + j + 1 : node.next;
-        nodes[firstChild + j].reset(glm::mix(mid, low, lowerHalf), glm::mix(high, mid, lowerHalf), next);
-    }
-    return true;
-}
-
-/**
- * Inserts a particle into the subtree rooted at `root`. Average O(log n).
- *
- * After descending to a leaf there are two cases:
- *   1. Empty leaf    — store the particle there.
- *   2. Occupied leaf — split it until the two particles fall in different octants,
- *                      or merge them if they are practically coincident.
- */
-bool Octree::insert(const glm::vec3 &pos, float mass, int root, std::vector<int> &parents) {
-    int i = root;
-    while (!nodes[i].isLeaf()) {
-        i = getChildContaining(pos, i);
-    }
-
-    if (!nodes[i].isOccupied()) {
-        nodes[i].centerOfMass = pos;
-        nodes[i].mass = mass;
-        return true;
-    }
-
-    const glm::vec3 otherPos = nodes[i].centerOfMass;
-    const float otherMass = nodes[i].mass;
-    const glm::vec3 separation = otherPos - pos;
-    const bool coincident = glm::dot(separation, separation) < kMergeSquaredDistance;
-
-    for (int splits = 0; !coincident && splits < kMaxSplitsPerInsert; splits++) {
-        if (!subdivide(i, parents)) {
-            return false;
-        }
-        const int child = getChildContaining(pos, i);
-        const int otherChild = getChildContaining(otherPos, i);
-
-        if (child != otherChild) {
-            nodes[child].centerOfMass = pos;
-            nodes[child].mass = mass;
-            nodes[otherChild].centerOfMass = otherPos;
-            nodes[otherChild].mass = otherMass;
-            return true;
-        }
-        i = child;
-    }
-
-    nodes[i].mass = mass + otherMass;
-    nodes[i].centerOfMass = (pos * mass + otherPos * otherMass) / nodes[i].mass;
-    return true;
-}
-
-/**
- * Accumulates mass and center of mass bottom-up. Parents were recorded top-down, so
- * walking the list backwards always finishes the children first.
- */
-void Octree::propagate(const std::vector<int> &parents) {
-    for (auto it = parents.rbegin(); it != parents.rend(); ++it) {
-        Node &parent = nodes[*it];
-        glm::vec3 weightedPosition(0.f);
-        float mass = 0.f;
-
-        for (int j = 0; j < 8; j++) {
-            const Node &child = nodes[parent.firstChild + j];
-            if (!child.isOccupied()) continue;
-            weightedPosition += child.centerOfMass * child.mass;
-            mass += child.mass;
-        }
-
-        parent.mass = mass;
-        if (mass > 0.f) {
-            parent.centerOfMass = weightedPosition / mass;
-        }
-    }
-}
-
-/**
- * Unlinks empty nodes: each parent points at its first occupied child and occupied
- * siblings are chained directly. Must run top-down, because the last child inherits
- * the parent's already corrected `next`.
- */
-void Octree::prune(const std::vector<int> &parents) {
-    for (const int parentIndex : parents) {
-        Node &parent = nodes[parentIndex];
-        const int children = parent.firstChild;
-        int last = -1;
-
-        parent.firstChild = -1;
-        for (int j = children; j < children + 8; j++) {
-            if (!nodes[j].isOccupied()) continue;
-            if (last < 0) {
-                parent.firstChild = j;
-            } else {
-                nodes[last].next = j;
+        for (int shift = 0; shift < 3 * kMaxDepth; shift += bits) {
+            #pragma omp parallel for num_threads(blocks) schedule(static, 1)
+            for (int b = 0; b < blocks; b++) {
+                offsets[b].fill(0);
+                for (size_t i = blockStart(b); i < blockStart(b + 1); i++) {
+                    offsets[b][codes[i] >> shift & (buckets - 1)]++;
+                }
             }
-            last = j;
-        }
-        if (last >= 0) {
-            nodes[last].next = parent.next;
+            int sum = 0;
+            for (int digit = 0; digit < buckets; digit++) {
+                for (int b = 0; b < blocks; b++) {
+                    const int count = offsets[b][digit];
+                    offsets[b][digit] = sum;
+                    sum += count;
+                }
+            }
+            #pragma omp parallel for num_threads(blocks) schedule(static, 1)
+            for (int b = 0; b < blocks; b++) {
+                for (size_t i = blockStart(b); i < blockStart(b + 1); i++) {
+                    const int target = offsets[b][codes[i] >> shift & (buckets - 1)]++;
+                    codesBuffer[target] = codes[i];
+                    valuesBuffer[target] = values[i];
+                }
+            }
+            codes.swap(codesBuffer);
+            values.swap(valuesBuffer);
         }
     }
 }
 
+// Everything that acts on one group of particles
+struct Octree::InteractionLists {
+    Bodies bodies;                                // particles, summed directly
+    Bodies cells;                                 // centers of mass of approximated nodes
+    std::vector<float> xx, yy, zz, xy, xz, yz;    // and their second moments
+    std::vector<int> stack;
+
+    void clear() {
+        bodies.clear();
+        cells.clear();
+        for (auto *v : {&xx, &yy, &zz, &xy, &xz, &yz}) v->clear();
+    }
+
+    void addCell(const Node &node) {
+        cells.append(node.centerOfMass, node.mass);
+        xx.push_back(node.xx);
+        yy.push_back(node.yy);
+        zz.push_back(node.zz);
+        xy.push_back(node.xy);
+        xz.push_back(node.xz);
+        yz.push_back(node.yz);
+    }
+
+    // Monopole and quadrupole terms of the cells. They are the zeroth and second order of the
+    // Taylor series of the softened potential around each center of mass; the first order
+    // vanishes there.
+    glm::vec3 cellGravity(const glm::vec3 &position, float squaredSoftening) const {
+        const float *x = cells.x.data(), *y = cells.y.data(), *z = cells.z.data(), *mass = cells.mass.data();
+        const float *sxx = xx.data(), *syy = yy.data(), *szz = zz.data();
+        const float *sxy = xy.data(), *sxz = xz.data(), *syz = yz.data();
+        const float px = position.x, py = position.y, pz = position.z;
+        const int count = static_cast<int>(cells.size());
+        float ax = 0.f, ay = 0.f, az = 0.f;
+
+        #pragma omp simd reduction(+: ax, ay, az)
+        for (int j = 0; j < count; j++) {
+            const float dx = x[j] - px, dy = y[j] - py, dz = z[j] - pz;
+            const float inverse2 = 1.f / (dx * dx + dy * dy + dz * dz + squaredSoftening);
+            const float inverse3 = inverse2 * std::sqrt(inverse2);
+            const float inverse5 = inverse3 * inverse2;
+            const float sx = sxx[j] * dx + sxy[j] * dy + sxz[j] * dz;
+            const float sy = sxy[j] * dx + syy[j] * dy + syz[j] * dz;
+            const float sz = sxz[j] * dx + syz[j] * dy + szz[j] * dz;
+            const float dsd = dx * sx + dy * sy + dz * sz;
+            const float trace = sxx[j] + syy[j] + szz[j];
+            const float radial = mass[j] * inverse3 + (7.5f * dsd * inverse2 - 1.5f * trace) * inverse5;
+            ax += radial * dx - 3.f * inverse5 * sx;
+            ay += radial * dy - 3.f * inverse5 * sy;
+            az += radial * dz - 3.f * inverse5 * sz;
+        }
+        return glm::vec3(ax, ay, az) * G;
+    }
+};
+
+Octree::Octree(float theta, int threads, bool quadrupoles)
+    : theta(theta), threads(threads), quadrupoles(quadrupoles) {}
+
+void Octree::build(ParticleSystem &particles) {
+    sortParticles(particles);
+    bodies.load(particles);
+    splitNodes();
+
+    // Children are always one level deeper, so going up level by level finds them finished
+    for (size_t level = levels.size() - 1; level-- > 0;) {
+        #pragma omp parallel for num_threads(threads) schedule(dynamic, 64) if(levels[level + 1] - levels[level] > 256)
+        for (int i = levels[level]; i < levels[level + 1]; i++) {
+            computeMoments(nodes[i]);
+        }
+    }
+    findGroups();
+}
+
+void Octree::sortParticles(ParticleSystem &particles) {
+    const auto &positions = particles.getPositions();
+    const int n = static_cast<int>(particles.size());
+
+    glm::vec3 low(std::numeric_limits<float>::max()), high(std::numeric_limits<float>::lowest());
+    for (const glm::vec4 &position : positions) {
+        low = glm::min(low, glm::vec3(position));
+        high = glm::max(high, glm::vec3(position));
+    }
+    const glm::vec3 extent = high - low;
+    const float side = std::max({extent.x, extent.y, extent.z, std::numeric_limits<float>::min()});
+    constexpr float cells = 1 << kMaxDepth;
+
+    codes.resize(n);
+    codesBuffer.resize(n);
+    order.resize(n);
+    orderBuffer.resize(n);
+
+    #pragma omp parallel for num_threads(threads) schedule(static)
+    for (int i = 0; i < n; i++) {
+        const glm::vec3 cell = glm::min((glm::vec3(positions[i]) - low) / side * cells, cells - 1.f);
+        codes[i] = spreadBits(static_cast<uint64_t>(cell.x)) << 2 | spreadBits(static_cast<uint64_t>(cell.y)) << 1
+                 | spreadBits(static_cast<uint64_t>(cell.z));
+        order[i] = i;
+    }
+    radixSort(codes, order, codesBuffer, orderBuffer, threads);
+    particles.reorder(order, threads);
+}
+
 /**
- * Walks the tree without a stack. A node is treated as a single body when it is a leaf
- * or when it looks small enough from here: s^2 < theta^2 * d^2, with s the longest side
- * of its box and d the distance to its center of mass.
+ * Creates the nodes one level at a time. Each level first counts the children of its nodes,
+ * then a running sum tells every node where to write them.
  */
-glm::vec3 Octree::computeGravityForce(const glm::vec3 &pos, float squaredSoftening) const {
-    glm::vec3 force(0.f);
-    int i = 0;
+void Octree::splitNodes() {
+    nodes.clear();
+    nodes.push_back({});
+    nodes[0].end = static_cast<int>(codes.size());
+    levels.assign({0, 1});
 
-    while (i >= 0) {
-        const Node &node = nodes[i];
-        const glm::vec3 size = node.getMaxBoundary() - node.minBoundary;
-        const float longestSide = glm::max(glm::max(size.x, size.y), size.z);
-        const glm::vec3 offset = node.centerOfMass - pos;
-        const float squaredDistance = glm::dot(offset, offset);
+    std::vector<int> firstChild;
+    for (int depth = 0; depth < kMaxDepth; depth++) {
+        const int levelStart = levels[depth], levelEnd = levels[depth + 1], count = levelEnd - levelStart;
+        const int shift = 3 * (kMaxDepth - 1 - depth);
 
-        if (node.isLeaf() || longestSide * longestSide < kSquaredTheta * squaredDistance) {
-            // A distance of zero means the leaf is the particle itself
-            if (node.isOccupied() && squaredDistance > 0.f) {
-                force += gravity(offset, node.mass, squaredSoftening);
+        // Calls action(begin, end) for each octant of the node that contains particles
+        const auto forEachOctant = [&](const Node &node, const auto &action) {
+            if (node.size() <= kLeafSize) return;
+            for (int begin = node.begin; begin < node.end;) {
+                const uint64_t octant = codes[begin] >> shift;
+                const auto last = std::upper_bound(codes.begin() + begin, codes.begin() + node.end, octant,
+                    [&](uint64_t value, uint64_t code) { return value < code >> shift; });
+                const int end = static_cast<int>(last - codes.begin());
+                action(begin, end);
+                begin = end;
             }
-            i = node.next;
+        };
+
+        firstChild.assign(count + 1, 0);
+        #pragma omp parallel for num_threads(threads) schedule(static) if(count > 256)
+        for (int i = 0; i < count; i++) {
+            forEachOctant(nodes[levelStart + i], [&](int, int) { firstChild[i + 1]++; });
+        }
+        firstChild[0] = levelEnd;
+        for (int i = 0; i < count; i++) firstChild[i + 1] += firstChild[i];
+        if (firstChild[count] == levelEnd) return;  // every node was a leaf
+
+        nodes.resize(firstChild[count]);
+        #pragma omp parallel for num_threads(threads) schedule(static) if(count > 256)
+        for (int i = 0; i < count; i++) {
+            Node &node = nodes[levelStart + i];
+            node.firstChild = firstChild[i];
+            node.childCount = firstChild[i + 1] - firstChild[i];
+            int child = node.firstChild;
+            forEachOctant(node, [&](int begin, int end) {
+                nodes[child] = {};
+                nodes[child].begin = begin;
+                nodes[child].end = end;
+                child++;
+            });
+        }
+        levels.push_back(firstChild[count]);
+    }
+}
+
+void Octree::computeMoments(Node &node) const {
+    // Calls action(point) for each part of the node: its particles if it is a leaf, otherwise
+    // its children. A particle is a node with no size.
+    const auto forEachPart = [&](const auto &action) {
+        if (node.isLeaf()) {
+            for (int i = node.begin; i < node.end; i++) {
+                Node point{};
+                point.centerOfMass = point.low = point.high = {bodies.x[i], bodies.y[i], bodies.z[i]};
+                point.mass = bodies.mass[i];
+                action(point);
+            }
         } else {
-            i = node.firstChild;
+            for (int i = 0; i < node.childCount; i++) action(nodes[node.firstChild + i]);
+        }
+    };
+
+    node.low = glm::vec3(std::numeric_limits<float>::max());
+    node.high = glm::vec3(std::numeric_limits<float>::lowest());
+    forEachPart([&](const Node &part) {
+        node.low = glm::min(node.low, part.low);
+        node.high = glm::max(node.high, part.high);
+        node.mass += part.mass;
+    });
+
+    // Relative to the center of the box: absolute positions would lose precision
+    const glm::vec3 center = (node.low + node.high) * 0.5f;
+    glm::vec3 weighted(0.f);
+    forEachPart([&](const Node &part) { weighted += (part.centerOfMass - center) * part.mass; });
+    const glm::vec3 offset = node.mass > 0.f ? weighted / node.mass : glm::vec3(0.f);
+    node.centerOfMass = center + offset;
+
+    forEachPart([&](const Node &part) {
+        const glm::vec3 d = part.centerOfMass - node.centerOfMass;
+        node.xx += part.xx + part.mass * d.x * d.x;
+        node.yy += part.yy + part.mass * d.y * d.y;
+        node.zz += part.zz + part.mass * d.z * d.z;
+        node.xy += part.xy + part.mass * d.x * d.y;
+        node.xz += part.xz + part.mass * d.x * d.z;
+        node.yz += part.yz + part.mass * d.y * d.z;
+    });
+
+    // The usual criterion is s / d < theta. Adding the distance between the center of mass and
+    // the center of the box (Barnes, 1994) avoids large errors when the mass sits in a corner.
+    const glm::vec3 size = node.high - node.low;
+    const float openDistance = theta > 0.f
+        ? std::max({size.x, size.y, size.z}) / theta + glm::length(offset)
+        : std::numeric_limits<float>::infinity();
+    node.squaredOpenDistance = openDistance * openDistance;
+}
+
+// The largest nodes with at most kGroupSize particles, in Morton order within each level
+void Octree::findGroups() {
+    groups.clear();
+    if (nodes[0].size() <= kGroupSize || nodes[0].isLeaf()) groups.push_back(0);
+    for (const Node &node : nodes) {
+        if (node.size() <= kGroupSize) continue;
+        for (int child = node.firstChild; child < node.firstChild + node.childCount; child++) {
+            // A leaf can be larger if many particles share the same position
+            if (nodes[child].size() <= kGroupSize || nodes[child].isLeaf()) groups.push_back(child);
         }
     }
-    return force;
+}
+
+/**
+ * Collects what acts on a group. A node is approximated only if it is far enough from every
+ * point of the group's box, so the lists are valid for all of its particles.
+ */
+void Octree::walk(const Node &group, InteractionLists &lists) const {
+    lists.clear();
+    lists.stack.assign(1, 0);
+
+    while (!lists.stack.empty()) {
+        const Node &node = nodes[lists.stack.back()];
+        lists.stack.pop_back();
+
+        const glm::vec3 closest = glm::clamp(node.centerOfMass, group.low, group.high);
+        const glm::vec3 offset = node.centerOfMass - closest;
+        const bool isFar = glm::dot(offset, offset) > node.squaredOpenDistance;
+
+        if (isFar && node.size() >= kMinApproximated) {
+            if (quadrupoles) lists.addCell(node);
+            else lists.bodies.append(node.centerOfMass, node.mass);
+        } else if (node.isLeaf()) {
+            lists.bodies.append(bodies, node.begin, node.end);
+        } else {
+            for (int i = 0; i < node.childCount; i++) lists.stack.push_back(node.firstChild + i);
+        }
+    }
+}
+
+void Octree::computeForces(ParticleSystem &particles, float squaredSoftening) const {
+    const int groupCount = static_cast<int>(groups.size());
+
+    #pragma omp parallel num_threads(threads)
+    {
+        InteractionLists lists;
+
+        // Dynamic because groups in dense regions interact with many more nodes
+        #pragma omp for schedule(dynamic, 8)
+        for (int g = 0; g < groupCount; g++) {
+            const Node &group = nodes[groups[g]];
+            walk(group, lists);
+            for (int i = group.begin; i < group.end; i++) {
+                const glm::vec3 position(bodies.x[i], bodies.y[i], bodies.z[i]);
+                particles.getForces()[i] = glm::vec4(
+                    gravity(lists.bodies, position, squaredSoftening) + lists.cellGravity(position, squaredSoftening), 0.f);
+            }
+        }
+    }
 }

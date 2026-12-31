@@ -5,9 +5,9 @@
 #include <glm/glm.hpp>
 #include "VertexFragmentShader.h"
 
-// Glow effect. The scene is drawn to an off-screen framebuffer with two color outputs
-// (the image and the bright parts); the bright parts are then blurred horizontally and
-// vertically, and finally added on top of the image.
+// High dynamic range output with a glow effect. The scene is drawn to an off-screen
+// floating point image, where light can add up beyond white. A small copy of it is blurred
+// horizontally and vertically, added back as glow, and the result is tone mapped to the window.
 class Bloom {
 public:
     explicit Bloom(glm::ivec2 size);
@@ -17,12 +17,13 @@ public:
 
     void resize(glm::ivec2 size);
 
-    // Redirects drawing to the off-screen framebuffer
+    // Redirects drawing to the off-screen image
     void bindSceneFramebuffer() const;
 
-    // Blurs the bright parts and draws the combined image to the window
-    void render(float pixelScale) const;
+    // Adds the glow and draws the final image to the window
+    void render() const;
 
+    // Without the glow, the image is still tone mapped
     bool isActive() const { return active; }
     void setActive(bool value) { active = value; }
     float getIntensity() const { return intensity; }
@@ -30,13 +31,12 @@ public:
 
 private:
     bool active = true;
-    float intensity = 0.4f;
+    float intensity = 0.6f;
+    glm::ivec2 size{0}, blurSize{0};
 
-    GLuint sceneFramebuffer = 0, depthBuffer = 0;
-    GLuint sceneTextures[2] = {};  // [0] = image, [1] = bright parts
-    GLuint blurFramebuffers[2] = {};
-    GLuint blurTextures[2] = {};
-    GLuint emptyVertexArray = 0;   // the full-screen triangle needs no vertex data
+    // [0] = scene, [1] and [2] = horizontal and vertical blur
+    GLuint framebuffers[3] = {}, textures[3] = {};
+    GLuint emptyVertexArray = 0;  // the full-screen triangle needs no vertex data
 
     VertexFragmentShader blurShader, combineShader;
 };

@@ -42,9 +42,3 @@ glm::ivec2 Window::getFramebufferSize() const {
     glfwGetFramebufferSize(window, &size.x, &size.y);
     return size;
 }
-
-float Window::getPixelScale() const {
-    int width, height;
-    glfwGetWindowSize(window, &width, &height);
-    return width > 0 ? static_cast<float>(getFramebufferSize().x) / static_cast<float>(width) : 1.f;
-}

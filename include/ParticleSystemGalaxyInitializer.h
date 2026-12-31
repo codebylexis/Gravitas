@@ -4,8 +4,7 @@
 #include <random>
 #include "ParticleSystemInitializer.h"
 
-// Rotating disk. The seed decides between two families of disks: a wide one with a uniform
-// rotation speed, and a compact one with randomized bulge, arms and thickness.
+// One stable disk galaxy in the middle of the world. See Galaxy.h.
 class ParticleSystemGalaxyInitializer : public ParticleSystemInitializer {
 public:
     ParticleSystemGalaxyInitializer(size_t numParticles, unsigned int seed);

@@ -3,7 +3,7 @@
 
 #include <cstddef>
 #include <string>
-#include "enums.h"
+#include "Factory.h"
 
 // Parses the command line. Prints the usage and exits on -h or on invalid arguments.
 class ArgumentsParser {
@@ -15,15 +15,17 @@ public:
     size_t getNumParticles() const { return numParticles; }
     float getTimeStep() const { return timeStep; }
     float getSquaredSoftening() const { return squaredSoftening; }
+    float getTheta() const { return theta; }
     unsigned int getSeed() const { return seed; }
     const std::string &getFilePath() const { return filePath; }
 
 private:
-    Version version = Version::PP_CPU_SEQUENTIAL;
+    Version version = Version::BARNES_HUT_CPU_PARALLEL;
     InitializationType init = InitializationType::GALAXY;
-    size_t numParticles = 100;
+    size_t numParticles = 20000;
     float timeStep = 0.001f;
-    float squaredSoftening = 0.0935f;
+    float squaredSoftening = 0.f;  // replaced by the default for the initial configuration
+    float theta = DEFAULT_THETA;
     unsigned int seed;  // random unless -seed is given
     std::string filePath;
 };

@@ -18,11 +18,11 @@
 
 #define BLOCK_SIZE 1024
 #define CACHED_NODES 585
-#define SQUARED_THETA 0.25 // theta = 0.5
 
 layout(local_size_x = BLOCK_SIZE) in;
 
 uniform float squaredSoftening; // epsilon^2, softens the force at r -> 0 (Plummer softening)
+uniform float squaredTheta;     // theta is the opening angle
 uniform int numParticles;
 uniform int fatherTreeNodes;    // size of the father tree, which may be smaller than the cache
 
@@ -83,7 +83,7 @@ void main() {
         const vec3 offset = node.centerOfMass - position;
         const float squaredDistance = dot(offset, offset);
 
-        if (node.firstChild < 0 || longestSide * longestSide < SQUARED_THETA * squaredDistance) {
+        if (node.firstChild < 0 || longestSide * longestSide < squaredTheta * squaredDistance) {
             // A distance of zero means the leaf is the particle itself
             if (node.mass > 0.0 && squaredDistance > 0.0) {
                 const float invDistance = inversesqrt(squaredDistance + squaredSoftening);

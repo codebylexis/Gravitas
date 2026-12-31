@@ -1,17 +1,19 @@
 // Checks every solver against the brute-force reference and against known physics.
 //
-// Usage: solver_tests forces|orbit|files|gpu
+// Usage: solver_tests forces|orbit|energy|galaxy|files|gpu
 // The gpu suite needs OpenGL 4.3 and is skipped (exit code 77) without it. Set
 // GRAVITAS_OSMESA=1 to run it on Mesa's software renderer, which needs no display.
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <random>
 #include <string>
+#include "Diagnostics.h"
 #include "Factory.h"
-#include "Gravity.h"
+#include "Galaxy.h"
 #include "Window.h"
 
 namespace {
@@ -31,6 +33,11 @@ namespace {
         glBindBuffer(GL_COPY_READ_BUFFER, id);
         glGetBufferSubData(GL_COPY_READ_BUFFER, 0, n * sizeof(glm::vec4), data.data());
         return data;
+    }
+
+    // Written separately from the solvers' own code, so that a mistake there is noticed
+    glm::vec3 attraction(const glm::vec3 &offset, float mass) {
+        return offset * mass / std::pow(glm::dot(offset, offset) + SOFTENING, 1.5f);
     }
 
     struct State { std::vector<glm::vec4> positions, velocities, masses, forces; };
@@ -81,7 +88,7 @@ namespace {
         for (int i = 0; i < n; i++) {
             glm::vec3 exact(0.f);
             for (int j = 0; j < n; j++) {
-                if (i != j) exact += gravity(glm::vec3(s.positions[j] - s.positions[i]), s.masses[j].x, SOFTENING);
+                if (i != j) exact += attraction(glm::vec3(s.positions[j] - s.positions[i]), s.masses[j].x);
             }
             const double scale = glm::length(exact);
             const double error = scale > 0.0 ? glm::length(glm::vec3(s.forces[i]) - exact) / scale : 0.0;
@@ -101,14 +108,16 @@ namespace {
     }
 
     void checkAllForces(const std::vector<Version> &versions) {
-        const char *names[] = {"", "cube", "galaxy", "lagrange", "sphere", "ball", "cube surface"};
+        const char *names[] = {"", "cube", "galaxy", "lagrange", "sphere", "ball", "cube surface", "collision"};
         for (const Version version : versions) {
             const bool barnesHut = version >= BARNES_HUT_CPU_SEQ;
-            // Barnes-Hut is an approximation: with theta = 0.5 the largest mean error is 3.2%, on
-            // the hollow cube. It falls below 0.001% as theta goes to zero.
-            const double mean = barnesHut ? 0.04 : 1e-5, worst = barnesHut ? 0.15 : 1e-3;
+            // Barnes-Hut is an approximation. With theta = 0.5 the CPU solvers, which use
+            // quadrupoles, stay below 0.2% on average. v7 only uses the total mass of a node.
+            const bool quadrupoles = barnesHut && version != BARNES_HUT_GPU_PARALLEL;
+            const double mean = quadrupoles ? 0.002 : barnesHut ? 0.04 : 1e-5;
+            const double worst = quadrupoles ? 0.03 : barnesHut ? 0.15 : 1e-3;
 
-            for (int type = CUBE; type <= CUBE_SURFACE; type++) {
+            for (int type = CUBE; type <= COLLISION; type++) {
                 const auto initializer = createInitializer(static_cast<InitializationType>(type), 3000, 7);
                 checkForces(version, names[type], toParticles(*initializer->generateParticles(WORLD)), mean, worst);
             }
@@ -137,6 +146,48 @@ namespace {
         std::snprintf(text, sizeof(text), "v%d two-body orbit after 5000 steps: separation %.4f (1), energy %.4f (-0.5)",
                       version, separation, energy);
         check(std::abs(separation - 1.0) < 0.01 && std::abs(energy + 0.5) < 0.01, text);
+    }
+
+    // A cold sphere collapses, which is hard on the integrator and on the approximation
+    void checkEnergy() {
+        for (const Version version : {PP_CPU_PARALLEL, BARNES_HUT_CPU_PARALLEL}) {
+            const auto system = createInitializer(SPHERE, 5000, 1)->generateParticles(WORLD);
+            const auto solver = createSolver(version, 0.001f, SOFTENING, 5000);
+            const double initial = measureEnergy(*system, SOFTENING, 0.f).total();
+            for (int i = 0; i < 1000; i++) solver->updateParticlePositions(system.get());
+            const double drift = measureEnergy(*system, SOFTENING, 0.0005f).total() / initial - 1.0;
+            char text[120];
+            std::snprintf(text, sizeof(text), "v%d energy drift after 1000 steps of a collapsing sphere: %.4f%%", version, 100.0 * drift);
+            check(std::abs(drift) < 0.005, text);
+        }
+    }
+
+    // Radius that contains half of the stars of the disk
+    float diskRadius(const ParticleSystem &system) {
+        std::vector<float> radii;
+        for (const glm::vec4 &p : system.getPositions()) {
+            if (p.w == static_cast<float>(ParticleKind::Star)) radii.push_back(glm::length(glm::vec2(p) - glm::vec2(WORLD) * 0.5f));
+        }
+        std::nth_element(radii.begin(), radii.begin() + radii.size() / 2, radii.end());
+        return radii[radii.size() / 2];
+    }
+
+    void checkGalaxy() {
+        char text[160];
+        for (unsigned int seed = 1; seed <= 8; seed++) {
+            const auto system = createInitializer(GALAXY, 10000, seed)->generateParticles(WORLD);
+            const double ratio = measureEnergy(*system, GALAXY_SQUARED_SOFTENING, 0.f).virialRatio();
+            std::snprintf(text, sizeof(text), "galaxy with seed %u starts in equilibrium: 2K/|W| = %.3f (1)", seed, ratio);
+            check(std::abs(ratio - 1.0) < 0.05, text);
+        }
+        // Six time units are about five rotations at two disk scale lengths
+        const auto system = createInitializer(GALAXY, 10000, 1)->generateParticles(WORLD);
+        const auto solver = createSolver(BARNES_HUT_CPU_PARALLEL, 0.004f, GALAXY_SQUARED_SOFTENING, 10000);
+        const float before = diskRadius(*system);
+        for (int i = 0; i < 1500; i++) solver->updateParticlePositions(system.get());
+        const float after = diskRadius(*system);
+        std::snprintf(text, sizeof(text), "disk keeps its size for 1500 steps: half of the stars within %.3f, then %.3f", before, after);
+        check(std::abs(after / before - 1.f) < 0.1f, text);
     }
 
     void checkFiles() {
@@ -191,10 +242,12 @@ int main(int argc, char *argv[]) {
 
     if (suite == "forces") checkAllForces(cpu);
     else if (suite == "orbit") for (const Version version : cpu) checkOrbit(version);
+    else if (suite == "energy") checkEnergy();
+    else if (suite == "galaxy") checkGalaxy();
     else if (suite == "files") checkFiles();
     else if (suite == "gpu") return runGpuSuite();
     else {
-        std::puts("Usage: solver_tests forces|orbit|files|gpu");
+        std::puts("Usage: solver_tests forces|orbit|energy|galaxy|files|gpu");
         return 2;
     }
     return failures == 0 ? 0 : 1;

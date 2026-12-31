@@ -5,7 +5,7 @@
 #include "ComputeShader.h"
 #include "OpenGLBuffer.h"
 
-// Octree built by compute shaders, using the same two tiers as ParallelOctreeCPU: a fully
+// Octree built by compute shaders, in two tiers: a fully
 // subdivided father tree whose leaves are the tasks, plus one subtree per task.
 // All the data stays in GPU buffers; the CPU only sets uniforms and dispatch sizes.
 class ParallelOctreeGPU {

@@ -1,22 +1,16 @@
-// Sequential Barnes-Hut solver: build the octree, walk it once per particle, integrate.
+// Sequential Barnes-Hut solver: build the octree, compute the forces with it, integrate.
 
 #include "ParticleSolverBHutCPUSeq.h"
 
-ParticleSolverBHutCPUSeq::ParticleSolverBHutCPUSeq(float timeStep, float squaredSoftening, int n)
-    : ParticleSolver(timeStep, squaredSoftening), octree(n) {}
+ParticleSolverBHutCPUSeq::ParticleSolverBHutCPUSeq(float timeStep, float squaredSoftening, float theta)
+    : ParticleSolver(timeStep, squaredSoftening), octree(theta, 1) {}
 
 void ParticleSolverBHutCPUSeq::updateParticlePositions(ParticleSystem *particles) {
-    const int n = static_cast<int>(particles->size());
-
     octree.build(*particles);
-
-    for (int i = 0; i < n; i++) {
-        const glm::vec3 position(particles->getPositions()[i]);
-        particles->getForces()[i] = glm::vec4(octree.computeGravityForce(position, squaredSoftening), 0.f);
-    }
+    octree.computeForces(*particles, squaredSoftening);
 
     const float kickStep = nextKickStep();
-    for (int i = 0; i < n; i++) {
+    for (size_t i = 0; i < particles->size(); i++) {
         particles->updateParticlePosition(i, kickStep, timeStep);
     }
 }

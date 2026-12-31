@@ -4,7 +4,7 @@ This document explains how the fully GPU Barnes-Hut solver (v7) builds and trave
 
 ## Overview
 
-The CPU sequential version (v5) rebuilds the tree on the host every frame — straightforward but single-threaded. The GPU version parallelizes every phase: bounding box computation, tree construction, mass propagation, pruning, and force evaluation. The tree layout uses a flat node array with `firstChild` and `next` indices. The node struct has the same memory layout in C++ and GLSL (see `Node.h`).
+The CPU versions (v5 and v6) rebuild the tree in host memory every frame; they are described at the end. The GPU version parallelizes every phase: bounding box computation, tree construction, mass propagation, pruning, and force evaluation. The tree layout uses a flat node array with `firstChild` and `next` indices. The node struct has the same memory layout in C++ and GLSL (see `Node.h`).
 
 ## Phase 1 — Bounding box
 
@@ -30,7 +30,7 @@ The result is a compact array: all particles of task 0 first, then task 1, and s
 
 ## Phase 5 — Parallel insertion
 
-One thread per task builds the subtree below its leaf. Every task owns a slice of the node array with 20 nodes per particle, so the threads never touch the same nodes and need no synchronization. Within a task, particles are inserted one by one, splitting occupied leaves as in the sequential algorithm.
+One thread per task builds the subtree below its leaf. Every task owns a slice of the node array with 20 nodes per particle, so the threads never touch the same nodes and need no synchronization. Within a task, particles are inserted one by one, splitting a leaf when it already holds another particle.
 
 Two particles are merged into a single body when they are closer than 10⁻³, when 16 splits were not enough to separate them, or when the slice has no nodes left. The last rule makes it impossible for a task to write into its neighbour's nodes, at the cost of a small loss of accuracy in extreme clusters.
 
@@ -54,6 +54,14 @@ where `s` is the longest side of the node's bounding box and `d` is the distance
 
 The top four levels (585 nodes, visited by every thread) are copied to shared memory once per work group, so those reads never reach global memory. They take 28 KB, which fits the 32 KB that every OpenGL 4.3 driver guarantees.
 
-## The CPU parallel version
+## The CPU versions
 
-`ParallelOctreeCPU` (v6) uses the same two tiers, with at most 512 tasks and no sort. Instead of fixed slices, threads take nodes from one array through an atomic counter. If the array runs out, it is doubled and the tree is rebuilt.
+v5 and v6 share one octree (`Octree.h`), which works differently from the one above. It sorts the particles by a 63-bit Morton code first. After that, the particles of any octree cell are contiguous, so a node is just a range of the array, and splitting it means finding where the next three bits of the code change. Nothing is inserted, so no locks, atomic counters or spare nodes are needed, and particles at the same position simply stay in one leaf.
+
+The forces are computed for groups of up to 128 neighbouring particles. The tree is walked once per group, collecting the nodes and particles that act on it, and the lists are then evaluated with SIMD instructions. Distant nodes contribute their quadrupole moment as well as their mass.
+
+v6 runs the sort, the tree build and the groups on all cores; v5 is the same code on one thread.
+
+## The WebGPU version
+
+The version in `web/` replaces the octree with a binary tree that needs far less memory. [docs/WRITEUP.md](docs/WRITEUP.md) explains it.

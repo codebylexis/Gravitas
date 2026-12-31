@@ -17,8 +17,7 @@ public:
         std::unique_ptr<ParticleSystem> particleSystem,
         std::unique_ptr<ParticleSolver> particleSolver,
         glm::vec3 worldDim,
-        glm::ivec2 framebufferSize,
-        float pixelScale
+        glm::ivec2 framebufferSize
     );
 
     void update();

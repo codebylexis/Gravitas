@@ -4,12 +4,13 @@
 // How the initial particle positions, velocities, and masses are generated
 enum InitializationType{
     CUBE = 1,        // particles scattered randomly inside a cube
-    GALAXY = 2,      // rotating disk (galaxy approximation)
+    GALAXY = 2,      // stable disk galaxy inside a dark matter halo
     LAGRANGE = 3,    // 3 bodies orbiting on an equilateral triangle
     SPHERE = 4,      // particles on the surface of a sphere
     BALL = 5,        // particles distributed throughout a solid ball
     CUBE_SURFACE = 6,// particles on the surface of a cube
-    SYSTEM_FILE = 7  // load from a particle system file (-f flag)
+    COLLISION = 7,   // two of those galaxies on a collision course
+    SYSTEM_FILE = 8  // load from a particle system file (-f flag)
 };
 
 // Solver algorithm and execution target

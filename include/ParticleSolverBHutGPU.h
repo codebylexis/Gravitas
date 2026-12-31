@@ -8,11 +8,12 @@
 // Barnes-Hut, O(n log n), entirely on the GPU.
 class ParticleSolverBHutGPU : public ParticleSolver {
 public:
-    ParticleSolverBHutGPU(float timeStep, float squaredSoftening, int n);
+    ParticleSolverBHutGPU(float timeStep, float squaredSoftening, int n, float theta);
     void updateParticlePositions(ParticleSystem *particles) override;
     bool usesGPU() const override { return true; }
 
 private:
+    float theta;
     ParallelOctreeGPU octree;
     ComputeShader positionCalculator, forceCalculator;
 };

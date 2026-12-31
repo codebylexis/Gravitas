@@ -11,7 +11,7 @@ namespace {
 
 ParticleSystem::ParticleSystem(const std::vector<Particle> &particles) {
     for (const Particle &p : particles) {
-        positions.emplace_back(p.position, 0.f);
+        positions.emplace_back(p.position, static_cast<float>(p.kind));
         velocities.emplace_back(p.velocity, 0.f);
         masses.emplace_back(p.mass, 0.f, 0.f, 0.f);
     }
@@ -21,6 +21,18 @@ ParticleSystem::ParticleSystem(const std::vector<Particle> &particles) {
 ParticleSystem::~ParticleSystem() {
     if (vertexArray != 0) {
         glDeleteVertexArrays(1, &vertexArray);
+    }
+}
+
+void ParticleSystem::reorder(const std::vector<int> &order, int threads) {
+    const int n = static_cast<int>(size());
+    reordered.resize(n);
+    for (auto *attribute : {&positions, &velocities, &masses}) {
+        #pragma omp parallel for num_threads(threads) schedule(static)
+        for (int i = 0; i < n; i++) {
+            reordered[i] = (*attribute)[order[i]];
+        }
+        attribute->swap(reordered);
     }
 }
 

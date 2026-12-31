@@ -23,8 +23,6 @@ public:
     // Size in pixels. On high-density displays this is larger than the size requested.
     glm::ivec2 getFramebufferSize() const;
 
-    // Pixels per screen coordinate: 1 on standard displays, 2 on Retina displays
-    float getPixelScale() const;
 
 private:
     GLFWwindow *window = nullptr;

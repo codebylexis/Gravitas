@@ -20,8 +20,7 @@ WindowInputManager::WindowInputManager(const Window &window, RenderLoop &loop, P
     });
 
     glfwSetFramebufferSizeCallback(handle, [](GLFWwindow *win, int width, int height) {
-        WindowInputManager *manager = getManager(win);
-        manager->simulation.getParticleDrawer().resize({width, height}, manager->window.getPixelScale());
+        getManager(win)->simulation.getParticleDrawer().resize({width, height});
     });
 
     glfwSetCursorPosCallback(handle, [](GLFWwindow *win, double x, double y) {

@@ -9,6 +9,7 @@
 #include "ParticleSolverGPU.h"
 
 #include "ParticleSystemBall.h"
+#include "ParticleSystemCollision.h"
 #include "ParticleSystemCubeInitializer.h"
 #include "ParticleSystemCubeSurface.h"
 #include "ParticleSystemFile.h"
@@ -20,7 +21,7 @@ bool needsComputeShaders(Version version) {
     return version == PP_GPU_PARALLEL || version == PP_GPU_OPTIMIZED || version == BARNES_HUT_GPU_PARALLEL;
 }
 
-std::unique_ptr<ParticleSolver> createSolver(Version version, float dt, float softening, int n) {
+std::unique_ptr<ParticleSolver> createSolver(Version version, float dt, float softening, int n, float theta) {
     switch (version) {
         case PP_CPU_SEQUENTIAL:
             return std::make_unique<ParticleSolverCPUSequential>(dt, softening);
@@ -31,11 +32,11 @@ std::unique_ptr<ParticleSolver> createSolver(Version version, float dt, float so
         case PP_GPU_OPTIMIZED:
             return std::make_unique<ParticleSolverGPU>(dt, softening, "ComputeShaders/forceCalculationOptimized.glsl", 320);
         case BARNES_HUT_CPU_SEQ:
-            return std::make_unique<ParticleSolverBHutCPUSeq>(dt, softening, n);
+            return std::make_unique<ParticleSolverBHutCPUSeq>(dt, softening, theta);
         case BARNES_HUT_CPU_PARALLEL:
-            return std::make_unique<ParticleSolverBHutCPUParallel>(dt, softening, n);
+            return std::make_unique<ParticleSolverBHutCPUParallel>(dt, softening, theta);
         case BARNES_HUT_GPU_PARALLEL:
-            return std::make_unique<ParticleSolverBHutGPU>(dt, softening, n);
+            return std::make_unique<ParticleSolverBHutGPU>(dt, softening, n, theta);
     }
     throw std::invalid_argument("Unknown solver version");
 }
@@ -48,6 +49,8 @@ std::unique_ptr<ParticleSystemInitializer> createInitializer(
             return std::make_unique<ParticleSystemCubeInitializer>(n, seed);
         case GALAXY:
             return std::make_unique<ParticleSystemGalaxyInitializer>(n, seed);
+        case COLLISION:
+            return std::make_unique<ParticleSystemCollision>(n, seed);
         case LAGRANGE:
             return std::make_unique<ParticleSystemLagrange>();
         case SPHERE:

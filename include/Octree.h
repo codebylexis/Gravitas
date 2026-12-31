@@ -1,50 +1,63 @@
 #ifndef OCTREE_H
 #define OCTREE_H
 
-#include <atomic>
+#include <cstdint>
 #include <vector>
-#include "Node.h"
+#include "Gravity.h"
 #include "ParticleSystem.h"
 
-// Sequential Barnes-Hut octree for 3-D N-body simulation.
+// Barnes-Hut octree for the CPU solvers, built from particles sorted in Morton order.
 //
-// Each frame build() reconstructs the tree from scratch:
-//   1. reset      — the root becomes an empty leaf spanning all particles
-//   2. insert     — particles are added one by one, splitting occupied leaves
-//   3. propagate  — bottom-up pass accumulating mass and center of mass
-//   4. prune      — empty nodes are unlinked so the traversal never visits them
+// After sorting, the particles of any octree cell are contiguous in memory. A node is then
+// just a range of particles, and splitting it means finding where the next three bits of the
+// Morton code change. No particle is ever inserted, so nothing needs a lock.
 //
-// Nodes come from one flat array. If it fills up, the build is abandoned, the array
-// is doubled and the tree is rebuilt, so no particle distribution can overflow it.
+// Forces are computed for groups of nearby particles. The tree is walked once per group to
+// collect everything that acts on it, and the resulting lists are evaluated with SIMD.
 class Octree {
 public:
-    explicit Octree(int n);
-    virtual ~Octree() = default;
+    // theta is the opening angle; zero gives the exact sum. threads limits the parallelism.
+    // Without quadrupoles, distant nodes are plain point masses: faster, but less accurate.
+    Octree(float theta, int threads, bool quadrupoles = true);
 
-    virtual void build(const ParticleSystem &particles);
+    // Rebuilds the tree. The particles are reordered.
+    void build(ParticleSystem &particles);
 
-    // Net gravitational acceleration at pos, using the Barnes-Hut approximation
-    glm::vec3 computeGravityForce(const glm::vec3 &pos, float squaredSoftening) const;
-
-protected:
-    std::vector<Node> nodes;
-    std::atomic<int> nodeCount{0};  // atomic because parallel builders share the array
-
-    void reset(const glm::vec3 &minB, const glm::vec3 &maxB);
-    void grow();
-    int getChildContaining(const glm::vec3 &pos, int i) const;
-
-    // `parents` records every node that gets split, in top-down order.
-    // Both functions return false if the node array is full.
-    bool subdivide(int i, std::vector<int> &parents);
-    bool insert(const glm::vec3 &pos, float mass, int root, std::vector<int> &parents);
-
-    void propagate(const std::vector<int> &parents);
-    void prune(const std::vector<int> &parents);
+    // Writes the acceleration of every particle. Requires a tree built from its current state.
+    void computeForces(ParticleSystem &particles, float squaredSoftening) const;
 
 private:
-    std::vector<int> parents;
-    bool tryBuild(const ParticleSystem &particles);
+    struct Node {
+        glm::vec3 centerOfMass;
+        float mass;
+        // Second moments of the mass around the center of mass: sum of m * d_i * d_j
+        float xx, yy, zz, xy, xz, yz;
+        glm::vec3 low, high;        // box around the particles, tighter than the octree cell
+        float squaredOpenDistance;  // farther than this, the node acts as a single body
+        int begin, end;             // range of particles
+        int firstChild, childCount; // no children for a leaf
+
+        int size() const { return end - begin; }
+        bool isLeaf() const { return childCount == 0; }
+    };
+    struct InteractionLists;
+
+    float theta;
+    int threads;
+    bool quadrupoles;
+    std::vector<Node> nodes;         // breadth-first, so each level is contiguous
+    std::vector<int> levels;         // first node of each level, plus the end
+    std::vector<int> groups;         // nodes whose particles share one tree walk
+    Bodies bodies;
+
+    std::vector<uint64_t> codes, codesBuffer;
+    std::vector<int> order, orderBuffer;
+
+    void sortParticles(ParticleSystem &particles);
+    void splitNodes();
+    void computeMoments(Node &node) const;
+    void findGroups();
+    void walk(const Node &group, InteractionLists &lists) const;
 };
 
 #endif //OCTREE_H

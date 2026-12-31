@@ -3,8 +3,9 @@
 
 #include "ParticleSolverBHutGPU.h"
 
-ParticleSolverBHutGPU::ParticleSolverBHutGPU(float timeStep, float squaredSoftening, int n)
+ParticleSolverBHutGPU::ParticleSolverBHutGPU(float timeStep, float squaredSoftening, int n, float theta)
     : ParticleSolver(timeStep, squaredSoftening),
+      theta(theta),
       octree(n),
       positionCalculator("ComputeShaders/updateParticles.glsl"),
       forceCalculator("ComputeShaders/forceCalculateBarnesHut.glsl") {}
@@ -20,6 +21,7 @@ void ParticleSolverBHutGPU::updateParticlePositions(ParticleSystem *particles) {
     forceCalculator.use();
     forceCalculator.setInt("numParticles", n);
     forceCalculator.setFloat("squaredSoftening", squaredSoftening);
+    forceCalculator.setFloat("squaredTheta", theta * theta);
     forceCalculator.setInt("fatherTreeNodes", octree.getFatherTreeNodes());
     forceCalculator.dispatch(n, 1024);
 

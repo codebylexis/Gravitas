@@ -2,6 +2,9 @@
 //
 //   figures render VERSION INIT N SEED STEPS TIMESTEP ZOOM OUTPUT.ppm   save a frame
 //                 ZOOM is in scroll wheel steps; negative values move the camera away
+//   figures movie INIT N SEED STEPS_PER_FRAME FRAMES TIMESTEP ZOOM    write PPM frames to stdout
+//   figures accuracy THETA QUADRUPOLES(0|1)     print milliseconds and mean force error of the octree
+//   figures energy THETA                         print the energy drift of a galaxy over time
 //   figures benchmark VERSION N                                    print milliseconds per step
 
 #include <algorithm>
@@ -9,15 +12,36 @@
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <omp.h>
 #include <iostream>
 #include <string>
+#include "Diagnostics.h"
 #include "Factory.h"
+#include "Galaxy.h"
+#include "Octree.h"
 #include "ParticleSimulation.h"
 #include "Window.h"
 
 namespace {
     constexpr float SOFTENING = 0.0935f;
     const glm::vec3 WORLD(5.f);
+
+    float softening(InitializationType type) {
+        return type == GALAXY || type == COLLISION ? GALAXY_SQUARED_SOFTENING : SOFTENING;
+    }
+
+    // Writes the window's contents as a PPM image
+    void writeImage(std::ostream &output, glm::ivec2 size) {
+        std::vector<char> pixels(3 * static_cast<size_t>(size.x) * size.y);
+        glPixelStorei(GL_PACK_ALIGNMENT, 1);
+        glReadPixels(0, 0, size.x, size.y, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
+
+        output << "P6\n" << size.x << " " << size.y << "\n255\n";
+        // OpenGL returns the bottom row first
+        for (int y = size.y - 1; y >= 0; y--) {
+            output.write(&pixels[3 * static_cast<size_t>(size.x) * y], 3 * size.x);
+        }
+    }
 
     void render(char **args) {
         const auto version = static_cast<Version>(std::atoi(args[0]));
@@ -31,9 +55,9 @@ namespace {
         glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
         const Window window({1000, 640}, "figures", needsComputeShaders(version));
         auto particles = createInitializer(type, n, seed)->generateParticles(WORLD);
-        auto solver = createSolver(version, timeStep, SOFTENING, static_cast<int>(particles->size()));
+        auto solver = createSolver(version, timeStep, softening(type), static_cast<int>(particles->size()));
         const glm::ivec2 size = window.getFramebufferSize();
-        ParticleSimulation simulation(std::move(particles), std::move(solver), WORLD, size, window.getPixelScale());
+        ParticleSimulation simulation(std::move(particles), std::move(solver), WORLD, size);
 
         for (int i = 0; i < steps; i++) simulation.update();
 
@@ -42,15 +66,34 @@ namespace {
         simulation.draw(100.f);
         simulation.draw(0.f);
 
-        std::vector<char> pixels(3 * static_cast<size_t>(size.x) * size.y);
-        glPixelStorei(GL_PACK_ALIGNMENT, 1);
-        glReadPixels(0, 0, size.x, size.y, GL_RGB, GL_UNSIGNED_BYTE, pixels.data());
-
-        // OpenGL returns the bottom row first
         std::ofstream file(args[7], std::ios::binary);
-        file << "P6\n" << size.x << " " << size.y << "\n255\n";
-        for (int y = size.y - 1; y >= 0; y--) {
-            file.write(&pixels[3 * static_cast<size_t>(size.x) * y], 3 * size.x);
+        writeImage(file, size);
+    }
+
+    // The camera circles slowly while the simulation runs
+    void movie(char **args) {
+        const auto type = static_cast<InitializationType>(std::atoi(args[0]));
+        const int n = std::atoi(args[1]);
+        const auto seed = static_cast<unsigned int>(std::atoi(args[2]));
+        const int stepsPerFrame = std::atoi(args[3]), frames = std::atoi(args[4]);
+        const float timeStep = std::strtof(args[5], nullptr);
+
+        glfwInit();
+        glfwWindowHint(GLFW_VISIBLE, GLFW_FALSE);
+        const Window window({1280, 720}, "figures", false);
+        const glm::ivec2 size = window.getFramebufferSize();
+        ParticleSimulation simulation(createInitializer(type, n, seed)->generateParticles(WORLD),
+                                      createSolver(BARNES_HUT_CPU_PARALLEL, timeStep, softening(type), n), WORLD, size);
+        Camera &camera = simulation.getParticleDrawer().getCamera();
+        camera.zoomCallback(std::strtof(args[6], nullptr));
+        simulation.draw(100.f);
+        camera.setIsDragging(true);
+
+        for (int frame = 0; frame < frames; frame++) {
+            camera.rotateCallback({-0.3f * static_cast<float>(frame), 0.f});
+            simulation.draw(100.f);
+            writeImage(std::cout, size);
+            for (int i = 0; i < stepsPerFrame; i++) simulation.update();
         }
     }
 
@@ -85,12 +128,53 @@ namespace {
         std::nth_element(times.begin(), times.begin() + times.size() / 2, times.end());
         std::cout << times[times.size() / 2] << "\n";
     }
+
+    // Force error and cost of the octree alone, for a galaxy of 20,000 particles
+    void accuracy(char **args) {
+        const auto particles = createInitializer(GALAXY, 20000, 1)->generateParticles(WORLD);
+        Octree octree(std::strtof(args[0], nullptr), omp_get_max_threads(), std::atoi(args[1]) != 0);
+        double fastest = 1e9;
+        for (int i = 0; i < 40; i++) {
+            const auto start = std::chrono::steady_clock::now();
+            octree.build(*particles);
+            octree.computeForces(*particles, GALAXY_SQUARED_SOFTENING);
+            fastest = std::min(fastest, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+        }
+        Bodies bodies;
+        bodies.load(*particles);
+        double sum = 0.0;
+        const int n = static_cast<int>(particles->size());
+        #pragma omp parallel for reduction(+: sum)
+        for (int i = 0; i < n; i++) {
+            const glm::vec3 exact = gravity(bodies, glm::vec3(particles->getPositions()[i]), GALAXY_SQUARED_SOFTENING);
+            sum += glm::length(glm::vec3(particles->getForces()[i]) - exact) / glm::length(exact);
+        }
+        std::cout << fastest << " " << sum / n << "\n";
+    }
+
+    void energy(char **args) {
+        constexpr int n = 10000, steps = 3000;
+        constexpr float timeStep = 0.002f;
+        const auto particles = createInitializer(GALAXY, n, 1)->generateParticles(WORLD);
+        const auto solver = createSolver(BARNES_HUT_CPU_PARALLEL, timeStep, GALAXY_SQUARED_SOFTENING, n, std::strtof(args[0], nullptr));
+        const double initial = measureEnergy(*particles, GALAXY_SQUARED_SOFTENING, 0.f).total();
+        for (int i = 1; i <= steps; i++) {
+            solver->updateParticlePositions(particles.get());
+            if (i % 50 == 0) {
+                const double now = measureEnergy(*particles, GALAXY_SQUARED_SOFTENING, timeStep * 0.5f).total();
+                std::cout << i << " " << now / initial - 1.0 << "\n";
+            }
+        }
+    }
 }
 
 int main(int argc, char *argv[]) {
     const std::string command = argc > 1 ? argv[1] : "";
     try {
         if (command == "render" && argc == 10) render(argv + 2);
+        else if (command == "movie" && argc == 9) movie(argv + 2);
+        else if (command == "accuracy" && argc == 4) accuracy(argv + 2);
+        else if (command == "energy" && argc == 3) energy(argv + 2);
         else if (command == "benchmark" && argc == 4) benchmark(argv + 2);
         else {
             std::cerr << "See the comment at the top of tools/figures.cpp for the usage\n";
