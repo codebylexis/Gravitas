@@ -50,7 +50,20 @@ jobs:
           node-version: 22
       - name: Install a software Vulkan driver
         run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      # The runners have no GPU. Which software driver Chrome accepts depends on its version, so
+      # try them in turn; exit code 77 means that no WebGPU device was found.
       - name: Test
-        run: node web/test/run.mjs
-        env:
-          CHROME_FLAGS: --no-sandbox --enable-features=Vulkan --use-vulkan=swiftshader --use-webgpu-adapter=swiftshader
+        run: |
+          for flags in \
+            "--enable-features=Vulkan --use-angle=vulkan --disable-vulkan-surface --ignore-gpu-blocklist" \
+            "--use-webgpu-adapter=swiftshader --ignore-gpu-blocklist" \
+            "--use-webgpu-adapter=swiftshader --enable-features=Vulkan --use-angle=swiftshader --enable-unsafe-swiftshader --ignore-gpu-blocklist"
+          do
+            code=0
+            CHROME_FLAGS="--no-sandbox $flags" timeout 240 node web/test/run.mjs > result.txt 2>&1 || code=$?
+            cat result.txt
+            echo "::notice::exit $code with $flags: $(head -c 300 result.txt | tr '\n' ' ')"
+            if [ $code -ne 77 ]; then exit $code; fi
+          done
+          echo "::error::Chrome found no WebGPU device"
+          exit 1
